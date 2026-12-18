@@ -251,8 +251,20 @@ NodePtr Parser::block() {
         }
     }
 
-    auto closingBrace = expect("}");
-    finish(*node, closingBrace);
+    if (peek().kind == TokenKind::End) {
+    try {
+        auto closingBrace = expect("}");
+        finish(*node, closingBrace);
+    }
+    catch (const ParseError&) {
+        // Keep the block even if its closing brace is missing.
+        finish(*node, peek());
+    }
+    }
+    else {
+        auto closingBrace = expect("}");
+        finish(*node, closingBrace);
+    }
 
     return node;
 }
@@ -316,7 +328,7 @@ void Parser::synchronize(std::size_t start, bool global) {
                 return;
             }
             bool declarationStart = peek().kind == TokenKind::Identifier && peek(1).lexeme == ":";
-            bool statementStart = text == "if" || text == "for" || text == "return" || text == "print";
+            bool statementStart = text == "if" || text == "for" || text == "return" || text == "print" || text == "while" || text == "{";
             if (current > start && (declarationStart || (!global && statementStart))) return;
         }
         take();

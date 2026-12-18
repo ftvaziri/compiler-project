@@ -201,7 +201,27 @@ void errorsAndStability() {
     Fixture recovered(body("x: integer = ; y: integer = 2; print y; return 0;"), true);
     check(!recovered.parse_errors.empty() && recovered.named("y").size() == 1, "pipeline continues after parser Error node");
     Fixture missing("main: function integer() = { x: integer = 1; pri", true);
-    check(!missing.parse_errors.empty() && missing.named("x").empty(), "document current parser loss, do not claim recovery");
+    check(!missing.parse_errors.empty() && missing.named("x").size() == 1,
+      "missing closing brace preserves valid declarations");
+    Fixture missingSemicolon(
+    body("x: integer = 1 y: integer = 2; print y; return 0;"),
+    true
+    );
+    check(
+        !missingSemicolon.parse_errors.empty() &&
+        missingSemicolon.named("y").size() == 1,
+        "missing semicolon preserves the next declaration"
+    );
+    Fixture partialIdentifier(
+    body("print res; return 0;"),
+    true
+    );
+    check(
+        partialIdentifier.parse_errors.empty() &&
+        partialIdentifier.named("res").empty() &&
+        partialIdentifier.messages("Undefined") == 1,
+        "partial identifier remains in AST for semantic analysis"
+    );
     // Explicit partial-AST fixture, distinct from the preceding pipeline test.
     Fixture partial(body("x: integer; print x;"));
     auto& block = *partial.tree->children[0]->children[1];
