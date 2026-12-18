@@ -25,7 +25,19 @@ Parser::DepthGuard::~DepthGuard() { --parser.depth; }
 void Parser::attach(Node& parent, NodePtr child) {
     if (child->height >= 256) fail("AST depth exceeds the analysis limit (256)");
     parent.height = std::max(parent.height, child->height + 1);
+
+    // Extend the parent's source range to include the child.
+    if (child->end.offset > parent.end.offset) {
+        parent.end = child->end;
+    }
+
     parent.children.push_back(std::move(child));
+}
+
+void Parser::finish(Node& node, const Token& token) {
+    node.end = token.location;
+    node.end.offset += token.lexeme.size();
+    node.end.column += token.lexeme.size();
 }
 
 Parser::Parser(const std::vector<Token>& input) {
@@ -215,11 +227,15 @@ NodePtr Parser::declaration(bool global) {
         if (function) {
             if (!global) fail("function definitions cannot be nested");
             attach(*node, block());
+            finish(*node, tokens[current - 1]);
             return node;
         }
         attach(*node, initializer());
     }
-    expect(";");
+
+    auto semicolon = expect(";");
+    finish(*node, semicolon);
+
     return node;
 }
 
@@ -234,7 +250,10 @@ NodePtr Parser::block() {
             synchronize(start, false);
         }
     }
-    expect("}");
+
+    auto closingBrace = expect("}");
+    finish(*node, closingBrace);
+
     return node;
 }
 

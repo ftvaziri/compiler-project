@@ -156,7 +156,8 @@ void visibilityAndMetadata() {
         if (d.message.find("Unused") == 0) check(d.severity == Severity::Info, "unused severity");
     }
     Resolver withoutRanges(*f.tree);
-    check(!withoutRanges.scopeAt(inside), "missing range is unknown, not invented");
+    check(withoutRanges.scopeAt(inside).has_value(),
+      "AST ranges work without an external range provider");
     auto id = withoutRanges.symbolFor(*gs[1]->declarations[0]);
     check(id && !withoutRanges.visibleSymbols(id->scope, inside).empty(), "explicit scope API works without ranges");
 }

@@ -38,4 +38,6 @@ private:
     NodePtr initializer();
     void attach(Node& parent, NodePtr child);
     void synchronize(std::size_t start, bool global);
+
+    void finish(Node& node, const Token& token);
 };
