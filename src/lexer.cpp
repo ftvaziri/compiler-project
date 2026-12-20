@@ -45,7 +45,9 @@ void Lexer::emit(TokenKind kind, const Location& start) {
 
 void Lexer::invalid(const Location& start, const std::string& message) {
     emit(TokenKind::Invalid, start);
-    diagnostics.push_back({start, "lexer", message});
+    Diagnostic diagnostic{start, "lexer", message};
+    diagnostic.length = position.offset - start.offset;
+    diagnostics.push_back(std::move(diagnostic));
 }
 
 void Lexer::quoted(const Location& start, char quote) {
