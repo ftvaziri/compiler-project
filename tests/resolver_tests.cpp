@@ -2,6 +2,7 @@
 #include "lexer.hpp"
 #include "parser.hpp"
 #include "hover.hpp"
+#include "completion.hpp"
 #include <algorithm>
 #include <iostream>
 #include <stdexcept>
@@ -280,10 +281,107 @@ void errorsAndStability() {
           referenceHover->location.offset,
           "declaration and reference resolve to same symbol");
     }
+    void completionContextTests() {
+    const std::string source =
+        "main: function integer() = { "
+        "x: integer = 1; "
+        "xyz: integer = 2; "
+        "return x; "
+        "}";
+
+    Analysis analysis(source, "test.bminor");
+
+    auto contextAt = [&](std::size_t offset) {
+        Location position{"test.bminor", offset, 1, 1};
+        return completionContextAt(analysis, position);
+    };
+
+    // After declaration colon: expected type
+    auto typeContext = contextAt(source.find("x:") + 2);
+
+    check(typeContext.has_value(), "type context exists");
+    check(typeContext->kind == CompletionContext::ExpectedType,
+          "detect expected type context");
+
+    // Inside an expression
+    auto expressionContext = contextAt(source.find("return x") + 8);
+
+    check(expressionContext.has_value(), "expression context exists");
+    check(expressionContext->kind ==
+          CompletionContext::ExpressionOrStatement,
+          "detect expression context");
+
+    // Prefix extraction
+    check(expressionContext->prefix == "x",
+          "extract identifier prefix");
+    
+              const std::string callSource =
+        "main: function integer() = { "
+        "foo(1, 2); "
+        "return 0; "
+        "}";
+
+    Analysis callAnalysis(callSource, "call-test.bminor");
+
+    Location argumentPosition{
+        "call-test.bminor",
+        callSource.find("2"),
+        1,
+        1
+    };
+
+    auto argumentContext =
+        completionContextAt(callAnalysis, argumentPosition);
+
+    check(argumentContext.has_value(),
+          "function argument context exists");
+
+    check(argumentContext->kind ==
+          CompletionContext::FunctionArgument,
+          "detect function argument context");
+    
+    // Completion candidates and prefix filtering
+    const auto completionOffset = source.find("return x") + 8;
+
+    Location completionPosition{
+        "test.bminor",
+        completionOffset,
+        1,
+        1
+    };
+
+    auto items = completeAt(analysis, completionPosition);
+
+    check(!items.empty(),
+          "completion returns visible candidates");
+
+    bool foundX = false;
+
+    for (const auto& item : items) {
+        if (item.label == "x") {
+            foundX = true;
+            break;
+        }
+    }
+
+    check(foundX,
+          "completion includes visible variable");
+
+    check(items.size() >= 2,
+      "completion returns multiple prefix matches");
+
+    check(items.front().label == "x",
+        "exact prefix match is ranked first");
+
+    check(items.front().replacementStart == completionOffset - 1,
+          "completion preserves prefix replacement start");
+    
+    }
 }
+
 int main() {
     try {
-        scopesAndBindings(); functionsAndOrder(); initialization(); visibilityAndMetadata(); boundaryCases(); errorsAndStability(); hoverQueries();
+        scopesAndBindings(); functionsAndOrder(); initialization(); visibilityAndMetadata(); boundaryCases(); errorsAndStability(); hoverQueries(); completionContextTests();
         std::cout << checks << " resolver checks passed\n";
         return 0;
     } catch (const std::exception& e) { std::cerr << "FAIL: " << e.what() << '\n'; return 1; }
