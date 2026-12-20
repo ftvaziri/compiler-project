@@ -1,6 +1,7 @@
 #include "resolver.hpp"
 #include "lexer.hpp"
 #include "parser.hpp"
+#include "hover.hpp"
 #include <algorithm>
 #include <iostream>
 #include <stdexcept>
@@ -239,11 +240,50 @@ void errorsAndStability() {
     check(first->id == 0 && first->references.size() == 1 && many.result->symbolFor(*first->references[0].node) == first, "bindings survive container growth");
     Resolver repeat(*many.tree);
     check(repeat.symbolFor(*first->references[0].node)->id == first->id, "deterministic IDs for same AST");
-}
+    }
+    void hoverQueries() {
+    const std::string source =
+        "main: function integer() = { "
+        "x: integer = 1; "
+        "print x; "
+        "return x; "
+        "}";
+
+    Analysis analysis(source, "test.bminor");
+
+    auto hoverAtOffset = [&](std::size_t offset) {
+        Location position{"test.bminor", offset, 1, 1};
+        return hoverAt(analysis, position);
+    };
+
+    auto declarationOffset = source.find("x: integer");
+    auto referenceOffset = source.find("print x") + 6;
+
+    auto declarationHover = hoverAtOffset(declarationOffset);
+    auto referenceHover = hoverAtOffset(referenceOffset);
+
+    check(declarationHover.has_value(),
+          "hover on variable declaration");
+
+    check(referenceHover.has_value(),
+          "hover on variable reference");
+
+    check(declarationHover->name == "x" &&
+          referenceHover->name == "x",
+          "hover returns correct symbol name");
+
+    check(declarationHover->kind == "variable" &&
+          referenceHover->kind == "variable",
+          "hover returns correct symbol kind");
+
+    check(declarationHover->location.offset ==
+          referenceHover->location.offset,
+          "declaration and reference resolve to same symbol");
+    }
 }
 int main() {
     try {
-        scopesAndBindings(); functionsAndOrder(); initialization(); visibilityAndMetadata(); boundaryCases(); errorsAndStability();
+        scopesAndBindings(); functionsAndOrder(); initialization(); visibilityAndMetadata(); boundaryCases(); errorsAndStability(); hoverQueries();
         std::cout << checks << " resolver checks passed\n";
         return 0;
     } catch (const std::exception& e) { std::cerr << "FAIL: " << e.what() << '\n'; return 1; }
