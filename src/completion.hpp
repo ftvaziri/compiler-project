@@ -19,6 +19,8 @@ struct CompletionContextInfo {
     CompletionContext kind;
     std::string prefix;
     std::size_t replacementStart;
+    bool isPartialIdentifier = false;
+    std::size_t argumentIndex = 0;
 };
 
 struct CompletionItem {

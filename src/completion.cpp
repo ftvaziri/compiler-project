@@ -37,39 +37,52 @@ std::optional<CompletionContextInfo> completionContextAt(
     const auto& tokens = analysis.tokens();
 
     const Token* previous = nullptr;
+    std::vector<std::size_t> argumentCounts;
 
     for (const auto& token : tokens) {
         if (token.location.offset >= position.offset) {
             break;
         }
 
-        if (token.kind != TokenKind::Whitespace &&
-            token.kind != TokenKind::Comment &&
-            token.kind != TokenKind::End) {
-            previous = &token;
+        if (token.kind == TokenKind::Whitespace ||
+            token.kind == TokenKind::Comment ||
+            token.kind == TokenKind::End) {
+            continue;
         }
-    }
 
-    CompletionContext context = CompletionContext::Unknown;
+        if (token.lexeme == "(") {
+            argumentCounts.push_back(0);
+        }
+        else if (token.lexeme == ")") {
+            if (!argumentCounts.empty()) {
+                argumentCounts.pop_back();
+            }
+        }
+        else if (token.lexeme == "," &&
+                !argumentCounts.empty()) {
+            ++argumentCounts.back();
+        }
 
-    if (previous) {
-        if (previous->lexeme == ":") {
+        previous = &token;
+        }
+
+        CompletionContext context = CompletionContext::Unknown;
+
+        if (previous && previous->lexeme == ":") {
             context = CompletionContext::ExpectedType;
-        } else if (previous->lexeme == "(" ||
-                   previous->lexeme == ",") {
+        } else if (!argumentCounts.empty()) {
             context = CompletionContext::FunctionArgument;
         } else {
             context = CompletionContext::ExpressionOrStatement;
         }
-    } else {
-        context = CompletionContext::ExpressionOrStatement;
-    }
 
-    return CompletionContextInfo{
-        context,
-        prefix,
-        prefixStart
-    };
+        return CompletionContextInfo{
+            context,
+            prefix,
+            prefixStart,
+            !prefix.empty(),
+            argumentCounts.empty() ? 0 : argumentCounts.back()
+        };
 }
 
 namespace {

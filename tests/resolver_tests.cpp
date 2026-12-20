@@ -314,6 +314,9 @@ void errorsAndStability() {
     // Prefix extraction
     check(expressionContext->prefix == "x",
           "extract identifier prefix");
+
+    check(expressionContext->isPartialIdentifier,
+        "detect partial identifier");
     
               const std::string callSource =
         "main: function integer() = { "
@@ -340,6 +343,144 @@ void errorsAndStability() {
           CompletionContext::FunctionArgument,
           "detect function argument context");
     
+    // Argument index
+    Analysis argumentAnalysis(callSource, "test.bminor");
+
+    const auto secondArgumentOffset = callSource.find("2");
+
+    Location secondArgumentPosition{
+        "test.bminor",
+        secondArgumentOffset,
+        1,
+        1
+    };
+
+    auto secondArgumentContext = completionContextAt(
+        argumentAnalysis,
+        secondArgumentPosition
+    );
+
+    check(secondArgumentContext.has_value(),
+        "second argument context exists");
+
+    check(secondArgumentContext->kind ==
+        CompletionContext::FunctionArgument,
+        "detect second function argument");
+
+    check(secondArgumentContext->argumentIndex == 1,
+        "detect second argument index");
+
+    const std::string nestedSource =
+    "main: function integer() = { "
+    "foo(1, bar(2, 3), 4); "
+    "return 0; "
+    "}";
+
+    Analysis nestedAnalysis(nestedSource, "test.bminor");
+
+    const auto nestedOffset = nestedSource.find("3");
+
+    Location nestedPosition{
+        "test.bminor",
+        nestedOffset,
+        1,
+        1
+    };
+
+    auto nestedContext = completionContextAt(
+        nestedAnalysis,
+        nestedPosition
+    );
+
+    check(nestedContext.has_value(),
+        "nested call context exists");
+
+    check(nestedContext->kind ==
+        CompletionContext::FunctionArgument,
+        "detect nested function argument");
+
+    check(nestedContext->argumentIndex == 1,
+        "detect nested call argument index");
+        
+    const auto afterThreeOffset = nestedSource.find("3") + 1;
+
+    Location afterThreePosition{
+        "test.bminor",
+        afterThreeOffset,
+        1,
+        1
+    };
+
+    auto afterThreeContext = completionContextAt(
+        nestedAnalysis,
+        afterThreePosition
+    );
+
+    check(afterThreeContext.has_value(),
+        "nested call context after expression exists");
+
+    check(afterThreeContext->kind ==
+        CompletionContext::FunctionArgument,
+        "detect context after nested argument expression");
+
+    check(afterThreeContext->argumentIndex == 1,
+        "keep nested argument index after expression");
+        
+    const auto outerArgumentOffset = nestedSource.find("4");
+
+    Location outerArgumentPosition{
+        "test.bminor",
+        outerArgumentOffset,
+        1,
+        1
+    };
+
+    auto outerArgumentContext = completionContextAt(
+        nestedAnalysis,
+        outerArgumentPosition
+    );
+
+    check(outerArgumentContext.has_value(),
+        "outer call context exists after nested call");
+
+    check(outerArgumentContext->kind ==
+        CompletionContext::FunctionArgument,
+        "detect outer function argument after nested call");
+
+    check(outerArgumentContext->argumentIndex == 2,
+        "restore outer argument index after nested call");
+
+    // Expected type context
+    const std::string typeSource =
+        "main: function integer() = { "
+        "x: integer = 1; "
+        "return x; "
+        "}";
+
+    Analysis typeAnalysis(typeSource, "test.bminor");
+
+    const auto typeOffset = typeSource.find("x: integer") + 3;
+
+    Location typePosition{
+        "test.bminor",
+        typeOffset,
+        1,
+        1
+    };
+
+    auto expectedTypeContext = completionContextAt(
+        typeAnalysis,
+        typePosition
+    );
+
+    check(expectedTypeContext.has_value(),
+        "expected type context exists");
+
+    check(expectedTypeContext->kind ==
+        CompletionContext::ExpectedType,
+        "detect expected type context");
+
+
     // Completion candidates and prefix filtering
     const auto completionOffset = source.find("return x") + 8;
 
