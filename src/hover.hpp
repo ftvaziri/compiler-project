@@ -1,0 +1,18 @@
+#pragma once
+
+#include "analysis.hpp"
+
+#include <optional>
+#include <string>
+
+struct HoverInfo {
+    std::string name;
+    std::string kind;
+    std::string file;
+    Location location;
+};
+
+std::optional<HoverInfo> hoverAt(
+    const Analysis& analysis,
+    const Location& position
+);

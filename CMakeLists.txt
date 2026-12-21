@@ -6,6 +6,7 @@ set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_CXX_EXTENSIONS OFF)
 
+
 add_library(bminor_core
     src/lexer.cpp
     src/ast.cpp
@@ -15,6 +16,9 @@ add_library(bminor_core
     src/type.cpp
     src/type_checker.cpp
     src/diagnostic_engine.cpp
+    src/analysis.cpp 
+    src/hover.cpp 
+    src/completion.cpp
 )
 
 target_include_directories(bminor_core PUBLIC src)

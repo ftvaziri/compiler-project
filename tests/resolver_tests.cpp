@@ -1,6 +1,8 @@
 #include "resolver.hpp"
 #include "lexer.hpp"
 #include "parser.hpp"
+#include "hover.hpp"
+#include "completion.hpp"
 #include <algorithm>
 #include <iostream>
 #include <stdexcept>
@@ -156,7 +158,8 @@ void visibilityAndMetadata() {
         if (d.message.find("Unused") == 0) check(d.severity == Severity::Info, "unused severity");
     }
     Resolver withoutRanges(*f.tree);
-    check(!withoutRanges.scopeAt(inside), "missing range is unknown, not invented");
+    check(withoutRanges.scopeAt(inside).has_value(),
+      "AST ranges work without an external range provider");
     auto id = withoutRanges.symbolFor(*gs[1]->declarations[0]);
     check(id && !withoutRanges.visibleSymbols(id->scope, inside).empty(), "explicit scope API works without ranges");
 }
@@ -200,7 +203,27 @@ void errorsAndStability() {
     Fixture recovered(body("x: integer = ; y: integer = 2; print y; return 0;"), true);
     check(!recovered.parse_errors.empty() && recovered.named("y").size() == 1, "pipeline continues after parser Error node");
     Fixture missing("main: function integer() = { x: integer = 1; pri", true);
-    check(!missing.parse_errors.empty() && missing.named("x").empty(), "document current parser loss, do not claim recovery");
+    check(!missing.parse_errors.empty() && missing.named("x").size() == 1,
+      "missing closing brace preserves valid declarations");
+    Fixture missingSemicolon(
+    body("x: integer = 1 y: integer = 2; print y; return 0;"),
+    true
+    );
+    check(
+        !missingSemicolon.parse_errors.empty() &&
+        missingSemicolon.named("y").size() == 1,
+        "missing semicolon preserves the next declaration"
+    );
+    Fixture partialIdentifier(
+    body("print res; return 0;"),
+    true
+    );
+    check(
+        partialIdentifier.parse_errors.empty() &&
+        partialIdentifier.named("res").empty() &&
+        partialIdentifier.messages("Undefined") == 1,
+        "partial identifier remains in AST for semantic analysis"
+    );
     // Explicit partial-AST fixture, distinct from the preceding pipeline test.
     Fixture partial(body("x: integer; print x;"));
     auto& block = *partial.tree->children[0]->children[1];
@@ -218,11 +241,371 @@ void errorsAndStability() {
     check(first->id == 0 && first->references.size() == 1 && many.result->symbolFor(*first->references[0].node) == first, "bindings survive container growth");
     Resolver repeat(*many.tree);
     check(repeat.symbolFor(*first->references[0].node)->id == first->id, "deterministic IDs for same AST");
+    }
+    void hoverQueries() {
+    const std::string source =
+        "main: function integer() = { "
+        "x: integer = 1; "
+        "print x; "
+        "return x; "
+        "}";
+
+    Analysis analysis(source, "test.bminor");
+
+    auto hoverAtOffset = [&](std::size_t offset) {
+        Location position{"test.bminor", offset, 1, 1};
+        return hoverAt(analysis, position);
+    };
+
+    auto declarationOffset = source.find("x: integer");
+    auto referenceOffset = source.find("print x") + 6;
+
+    auto declarationHover = hoverAtOffset(declarationOffset);
+    auto referenceHover = hoverAtOffset(referenceOffset);
+
+    check(declarationHover.has_value(),
+          "hover on variable declaration");
+
+    check(referenceHover.has_value(),
+          "hover on variable reference");
+
+    check(declarationHover->name == "x" &&
+          referenceHover->name == "x",
+          "hover returns correct symbol name");
+
+    check(declarationHover->kind == "variable" &&
+          referenceHover->kind == "variable",
+          "hover returns correct symbol kind");
+
+    check(declarationHover->location.offset ==
+          referenceHover->location.offset,
+          "declaration and reference resolve to same symbol");
+    }
+    void completionContextTests() {
+    const std::string source =
+        "main: function integer() = { "
+        "x: integer = 1; "
+        "xyz: integer = 2; "
+        "return x; "
+        "}";
+
+    Analysis analysis(source, "test.bminor");
+
+    auto contextAt = [&](std::size_t offset) {
+        Location position{"test.bminor", offset, 1, 1};
+        return completionContextAt(analysis, position);
+    };
+
+    // After declaration colon: expected type
+    auto typeContext = contextAt(source.find("x:") + 2);
+
+    check(typeContext.has_value(), "type context exists");
+    check(typeContext->kind == CompletionContext::ExpectedType,
+          "detect expected type context");
+
+    // Inside an expression
+    auto expressionContext = contextAt(source.find("return x") + 8);
+
+    check(expressionContext.has_value(), "expression context exists");
+    check(expressionContext->kind ==
+          CompletionContext::ExpressionOrStatement,
+          "detect expression context");
+
+    // Prefix extraction
+    check(expressionContext->prefix == "x",
+          "extract identifier prefix");
+
+    check(expressionContext->isPartialIdentifier,
+        "detect partial identifier");
+    
+              const std::string callSource =
+        "main: function integer() = { "
+        "foo(1, 2); "
+        "return 0; "
+        "}";
+
+    Analysis callAnalysis(callSource, "call-test.bminor");
+
+    Location argumentPosition{
+        "call-test.bminor",
+        callSource.find("2"),
+        1,
+        1
+    };
+
+    auto argumentContext =
+        completionContextAt(callAnalysis, argumentPosition);
+
+    check(argumentContext.has_value(),
+          "function argument context exists");
+
+    check(argumentContext->kind ==
+          CompletionContext::FunctionArgument,
+          "detect function argument context");
+    
+    // Argument index
+    Analysis argumentAnalysis(callSource, "test.bminor");
+
+    const auto secondArgumentOffset = callSource.find("2");
+
+    Location secondArgumentPosition{
+        "test.bminor",
+        secondArgumentOffset,
+        1,
+        1
+    };
+
+    auto secondArgumentContext = completionContextAt(
+        argumentAnalysis,
+        secondArgumentPosition
+    );
+
+    check(secondArgumentContext.has_value(),
+        "second argument context exists");
+
+    check(secondArgumentContext->kind ==
+        CompletionContext::FunctionArgument,
+        "detect second function argument");
+
+    check(secondArgumentContext->argumentIndex == 1,
+        "detect second argument index");
+
+    const std::string nestedSource =
+    "main: function integer() = { "
+    "foo(1, bar(2, 3), 4); "
+    "return 0; "
+    "}";
+
+    Analysis nestedAnalysis(nestedSource, "test.bminor");
+
+    const auto nestedOffset = nestedSource.find("3");
+
+    Location nestedPosition{
+        "test.bminor",
+        nestedOffset,
+        1,
+        1
+    };
+
+    auto nestedContext = completionContextAt(
+        nestedAnalysis,
+        nestedPosition
+    );
+
+    check(nestedContext.has_value(),
+        "nested call context exists");
+
+    check(nestedContext->kind ==
+        CompletionContext::FunctionArgument,
+        "detect nested function argument");
+
+    check(nestedContext->argumentIndex == 1,
+        "detect nested call argument index");
+        
+    const auto afterThreeOffset = nestedSource.find("3") + 1;
+
+    Location afterThreePosition{
+        "test.bminor",
+        afterThreeOffset,
+        1,
+        1
+    };
+
+    auto afterThreeContext = completionContextAt(
+        nestedAnalysis,
+        afterThreePosition
+    );
+
+    check(afterThreeContext.has_value(),
+        "nested call context after expression exists");
+
+    check(afterThreeContext->kind ==
+        CompletionContext::FunctionArgument,
+        "detect context after nested argument expression");
+
+    check(afterThreeContext->argumentIndex == 1,
+        "keep nested argument index after expression");
+        
+    const auto outerArgumentOffset = nestedSource.find("4");
+
+    Location outerArgumentPosition{
+        "test.bminor",
+        outerArgumentOffset,
+        1,
+        1
+    };
+
+    auto outerArgumentContext = completionContextAt(
+        nestedAnalysis,
+        outerArgumentPosition
+    );
+
+    check(outerArgumentContext.has_value(),
+        "outer call context exists after nested call");
+
+    check(outerArgumentContext->kind ==
+        CompletionContext::FunctionArgument,
+        "detect outer function argument after nested call");
+
+    check(outerArgumentContext->argumentIndex == 2,
+        "restore outer argument index after nested call");
+
+    // Expected type context
+    const std::string typeSource =
+        "main: function integer() = { "
+        "x: integer = 1; "
+        "return x; "
+        "}";
+
+    Analysis typeAnalysis(typeSource, "test.bminor");
+
+    const auto typeOffset = typeSource.find("x: integer") + 3;
+
+    Location typePosition{
+        "test.bminor",
+        typeOffset,
+        1,
+        1
+    };
+
+    auto expectedTypeContext = completionContextAt(
+        typeAnalysis,
+        typePosition
+    );
+
+    check(expectedTypeContext.has_value(),
+        "expected type context exists");
+
+    check(expectedTypeContext->kind ==
+        CompletionContext::ExpectedType,
+        "detect expected type context");
+
+
+    // Completion candidates and prefix filtering
+    const auto completionOffset = source.find("return x") + 8;
+
+    Location completionPosition{
+        "test.bminor",
+        completionOffset,
+        1,
+        1
+    };
+
+    auto items = completeAt(analysis, completionPosition);
+
+    check(!items.empty(),
+          "completion returns visible candidates");
+
+    bool foundX = false;
+
+    for (const auto& item : items) {
+        if (item.label == "x") {
+            foundX = true;
+            break;
+        }
+    }
+
+    check(foundX,
+          "completion includes visible variable");
+
+    check(items.size() >= 2,
+      "completion returns multiple prefix matches");
+
+    check(items.front().label == "x",
+        "exact prefix match is ranked first");
+
+    check(items.front().replacementStart == completionOffset - 1,
+          "completion preserves prefix replacement start");
+    
+    // Type information integration
+    const std::string typedSource =
+        "foo: function integer(a: integer, b: string); "
+        "main: function integer() = { "
+        "    x: integer = 10; "
+        "    y: string = \"hello\"; "
+        "    foo(x, y); "
+        "    return 0; "
+        "}";
+
+    Analysis typedAnalysis(typedSource, "test.bminor");
+
+    const semantics::Symbol* fooSymbol = nullptr;
+
+    for (const auto& symbol : typedAnalysis.resolver().symbols()) {
+        if (symbol.name == "foo") {
+            fooSymbol = &symbol;
+            break;
+        }
+    }
+
+    check(fooSymbol != nullptr,
+        "find typed function symbol");
+
+    check(fooSymbol->type.resolved != nullptr,
+        "function type is resolved");
+
+    check(fooSymbol->type.resolved->kind ==
+        semantics::TypeKind::Function,
+        "function has function type");
+
+    check(fooSymbol->type.resolved->parameters.size() == 2,
+        "function parameter types are resolved");
+
+    check(semantics::typeName(
+            fooSymbol->type.resolved->parameters[0]) == "integer",
+        "first parameter type is integer");
+
+    check(semantics::typeName(
+            fooSymbol->type.resolved->parameters[1]) == "string",
+        "second parameter type is string");
+
+    // Type-aware completion inside function arguments
+    const std::string argumentSource =
+        "takeInt: function integer(value: integer); "
+        "main: function integer() = { "
+        "    number: integer = 10; "
+        "    textValue: string = \"hello\"; "
+        "    takeInt(number); "
+        "    return 0; "
+        "}";
+
+    Analysis typedArgumentAnalysis(argumentSource, "test.bminor");
+
+    const auto argumentOffset = argumentSource.rfind("number");
+    Location typedArgumentPosition{
+        "test.bminor",
+        argumentOffset,
+        1,
+        1
+    };
+
+    const auto argumentItems =
+        completeAt(typedArgumentAnalysis, typedArgumentPosition);
+
+    bool hasNumber = false;
+    bool hasTextValue = false;
+
+    for (const auto& item : argumentItems) {
+        if (item.label == "number") {
+            hasNumber = true;
+        }
+        if (item.label == "textValue") {
+            hasTextValue = true;
+        }
+    }
+
+    check(hasNumber,
+        "integer variable is suggested for integer parameter");
+
+    check(!hasTextValue,
+        "string variable is not suggested for integer parameter");
+
+    }
 }
-}
+
 int main() {
     try {
-        scopesAndBindings(); functionsAndOrder(); initialization(); visibilityAndMetadata(); boundaryCases(); errorsAndStability();
+        scopesAndBindings(); functionsAndOrder(); initialization(); visibilityAndMetadata(); boundaryCases(); errorsAndStability(); hoverQueries(); completionContextTests();
         std::cout << checks << " resolver checks passed\n";
         return 0;
     } catch (const std::exception& e) { std::cerr << "FAIL: " << e.what() << '\n'; return 1; }

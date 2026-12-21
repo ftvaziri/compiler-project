@@ -27,12 +27,21 @@ bool contains(const SourceRange& r, const Location& p, bool eof) {
 
 ScopeId Resolver::makeScope(const Node& owner, std::optional<ScopeId> parent) {
     ScopeId id = scopes_.size();
-    auto range = ranges_ ? ranges_(owner) : std::nullopt;
-    if (range && (range->begin.file.empty() || range->begin.file != range->end.file ||
-                  range->begin.offset > range->end.offset)) range.reset();
-    if (!range) position_queries_complete_ = false;
+
+    SourceRange range{owner.location, owner.end};
+
+    if (range.begin.file.empty() ||
+        range.begin.file != range.end.file ||
+        range.begin.offset > range.end.offset) {
+        position_queries_complete_ = false;
+    }
+
     scopes_.push_back({id, parent, {}, {}, range, &owner});
-    if (parent) scopes_[*parent].children.push_back(id);
+
+    if (parent) {
+        scopes_[*parent].children.push_back(id);
+    }
+
     node_scopes_[&owner] = id;
     return id;
 }
