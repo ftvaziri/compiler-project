@@ -1,0 +1,14 @@
+
+main : function integer() = {
+    x : integer;
+    flag : boolean;
+
+    x = true;
+    flag = 10;
+
+    if (x) {
+        print x;
+    }
+
+    return 0;
+}

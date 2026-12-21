@@ -2,6 +2,7 @@
 
 #include "ast.hpp"
 #include "diagnostic.hpp"
+#include "type.hpp"
 #include <deque>
 #include <functional>
 #include <map>
@@ -9,8 +10,6 @@
 #include <unordered_map>
 
 namespace semantics {
-// Integration seam: the shared Type implementation owns the definition.
-struct Type;
 struct TypeRef {
     const Node* syntax = nullptr;
     std::shared_ptr<const Type> resolved;
@@ -79,6 +78,10 @@ public:
     std::vector<SymbolId> visibleSymbols(const Location& position) const;
     std::vector<SymbolId> visibleSymbols(ScopeId scope, const Location& position) const;
     const Symbol& symbol(SymbolId id) const { return symbols_.at(id); }
+    // TypeChecker fills the shared semantic type slots after name resolution.
+    void setSymbolType(SymbolId id, TypePtr type);
+    void setFunctionSignatureTypes(SymbolId id, std::size_t declarationIndex,
+                                   TypePtr result, std::vector<TypePtr> parameters);
 private:
     struct Flow {
         std::set<SymbolId> initialized;

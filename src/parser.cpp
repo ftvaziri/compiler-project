@@ -71,7 +71,9 @@ Token Parser::expect(const std::string& text) {
 }
 
 void Parser::fail(const std::string& message) {
-    diagnostics.push_back({peek().location, "parser", message});
+    Diagnostic diagnostic{peek().location, "parser", message};
+    if (peek().kind != TokenKind::End) diagnostic.length = peek().lexeme.size();
+    diagnostics.push_back(std::move(diagnostic));
     throw ParseError(message);
 }
 

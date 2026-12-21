@@ -36,6 +36,8 @@ void lexerTests() {
     Lexer invalid("@ x: integer; \"broken\nnext: char = 'ab'; /* open", "bad.bminor");
     auto bad = invalid.scan();
     check(invalid.errors().size() == 4, "unknown character and unterminated literal/comment diagnostics");
+    check(invalid.errors()[0].length && *invalid.errors()[0].length == 1,
+          "lexer diagnostics include exact token length");
     check(bad[0].kind == TokenKind::Invalid && bad[2].lexeme == "x", "continue after invalid token");
     Lexer escapes("\"a\\n\\0\\q\\\"\" '\\n' '\\0' '\\q' '\\\\'", "escapes");
     escapes.scan();
@@ -74,6 +76,8 @@ main: function integer() = {
     Parser recovery(broken.scan());
     auto recovered = recovery.parse();
     check(recovery.errors().size() == 2, "report multiple syntax errors");
+    check(recovery.errors()[0].length && *recovery.errors()[0].length == 1,
+          "parser diagnostics include offending token length");
     check(recovered->children.back()->token.lexeme == "later", "recover later global declaration");
     check(recovered->children[0]->children[1]->children.back()->kind == "ReturnStmt", "recover later statement");
     Lexer missing("main: function void() = { x = 1 return; }", "missing");
@@ -123,7 +127,7 @@ void corpusTests() {
         "f: function void(a: array [] array [] integer) = { a[0][0]--; }",
         "f: function void(cb: function integer(x: integer)) = { cb(1); }",
         "x: integer = a || b && c == d < e + f * g ^ -h;",
-        "x: integer = 9223372036854775808;" // Range validation belongs to semantic analysis.
+        "x: integer = 9223372036854775808;" 
     };
     for (const auto& source : valid) {
         Lexer lexer(source, "valid");
