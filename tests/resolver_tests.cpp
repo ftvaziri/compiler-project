@@ -517,6 +517,89 @@ void errorsAndStability() {
     check(items.front().replacementStart == completionOffset - 1,
           "completion preserves prefix replacement start");
     
+    // Type information integration
+    const std::string typedSource =
+        "foo: function integer(a: integer, b: string); "
+        "main: function integer() = { "
+        "    x: integer = 10; "
+        "    y: string = \"hello\"; "
+        "    foo(x, y); "
+        "    return 0; "
+        "}";
+
+    Analysis typedAnalysis(typedSource, "test.bminor");
+
+    const semantics::Symbol* fooSymbol = nullptr;
+
+    for (const auto& symbol : typedAnalysis.resolver().symbols()) {
+        if (symbol.name == "foo") {
+            fooSymbol = &symbol;
+            break;
+        }
+    }
+
+    check(fooSymbol != nullptr,
+        "find typed function symbol");
+
+    check(fooSymbol->type.resolved != nullptr,
+        "function type is resolved");
+
+    check(fooSymbol->type.resolved->kind ==
+        semantics::TypeKind::Function,
+        "function has function type");
+
+    check(fooSymbol->type.resolved->parameters.size() == 2,
+        "function parameter types are resolved");
+
+    check(semantics::typeName(
+            fooSymbol->type.resolved->parameters[0]) == "integer",
+        "first parameter type is integer");
+
+    check(semantics::typeName(
+            fooSymbol->type.resolved->parameters[1]) == "string",
+        "second parameter type is string");
+
+    // Type-aware completion inside function arguments
+    const std::string argumentSource =
+        "takeInt: function integer(value: integer); "
+        "main: function integer() = { "
+        "    number: integer = 10; "
+        "    textValue: string = \"hello\"; "
+        "    takeInt(number); "
+        "    return 0; "
+        "}";
+
+    Analysis typedArgumentAnalysis(argumentSource, "test.bminor");
+
+    const auto argumentOffset = argumentSource.rfind("number");
+    Location typedArgumentPosition{
+        "test.bminor",
+        argumentOffset,
+        1,
+        1
+    };
+
+    const auto argumentItems =
+        completeAt(typedArgumentAnalysis, typedArgumentPosition);
+
+    bool hasNumber = false;
+    bool hasTextValue = false;
+
+    for (const auto& item : argumentItems) {
+        if (item.label == "number") {
+            hasNumber = true;
+        }
+        if (item.label == "textValue") {
+            hasTextValue = true;
+        }
+    }
+
+    check(hasNumber,
+        "integer variable is suggested for integer parameter");
+
+    check(!hasTextValue,
+        "string variable is not suggested for integer parameter");
+
     }
 }
 

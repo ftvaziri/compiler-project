@@ -9,6 +9,55 @@ bool isIdentifierChar(char c) {
     return std::isalnum(static_cast<unsigned char>(c)) || c == '_';
 }
 
+semantics::TypePtr expectedArgumentType(
+    const Analysis& analysis,
+    const Node& node,
+    const Location& position,
+    std::size_t argumentIndex
+) {
+    semantics::TypePtr result;
+
+    if (node.kind == "CallExpr" &&
+        position.offset >= node.location.offset &&
+        position.offset <= node.end.offset &&
+        !node.children.empty() &&
+        node.children[0]) {
+
+        const auto* functionSymbol =
+            analysis.resolver().symbolFor(*node.children[0]);
+
+        if (functionSymbol &&
+            functionSymbol->type.resolved &&
+            functionSymbol->type.resolved->kind ==
+                semantics::TypeKind::Function &&
+            argumentIndex <
+                functionSymbol->type.resolved->parameters.size()) {
+
+            result =
+                functionSymbol->type.resolved->parameters[argumentIndex];
+        }
+    }
+
+    for (const auto& child : node.children) {
+        if (!child) {
+            continue;
+        }
+
+        auto nested = expectedArgumentType(
+            analysis,
+            *child,
+            position,
+            argumentIndex
+        );
+
+        if (nested) {
+            result = nested;
+        }
+    }
+
+    return result;
+}
+
 } // namespace
 
 std::optional<CompletionContextInfo> completionContextAt(
@@ -117,9 +166,30 @@ std::vector<CompletionItem> completeAt(
     const auto visible =
         analysis.resolver().visibleSymbols(position);
 
+    semantics::TypePtr expectedType;
+
+    if (context->kind == CompletionContext::FunctionArgument) {
+        expectedType = expectedArgumentType(
+            analysis,
+            analysis.tree(),
+            position,
+            context->argumentIndex
+        );
+    }
+
     for (const auto symbolId : visible) {
         const auto& symbol =
             analysis.resolver().symbol(symbolId);
+
+        if (expectedType &&
+            (!symbol.type.resolved ||
+            !semantics::sameType(
+                symbol.type.resolved,
+                expectedType,
+                true
+            ))) {
+            continue;
+        }
 
         if (!context->prefix.empty() &&
             symbol.name.compare(

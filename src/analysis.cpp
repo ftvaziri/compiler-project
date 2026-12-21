@@ -1,4 +1,5 @@
 #include "analysis.hpp"
+#include "type_checker.hpp"
 
 #include <utility>
 
@@ -53,5 +54,15 @@ Analysis::Analysis(std::string source, std::string file)
         diagnostics_.end(),
         resolver_->diagnostics().begin(),
         resolver_->diagnostics().end()
+    );
+
+    // 6. Type checking
+    semantics::TypeChecker typeChecker(*tree_, *resolver_);
+    typeChecker.check();
+
+    diagnostics_.insert(
+        diagnostics_.end(),
+        typeChecker.diagnostics().begin(),
+        typeChecker.diagnostics().end()
     );
 }
