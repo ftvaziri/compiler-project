@@ -159,6 +159,8 @@ ctest --test-dir build/resolution-sanitize --output-on-failure
 | انتهای فایل، امضای تودرتو و مسیرهای شرطی | rangesFromTokens، parameters، condition | resolutionRegressions |
 | محدودهٔ پارامتر، انتساب در شرط، مکان دقیق پیام‌ها | rangesFromTokens، condition، merge، message | signatureAndFlowBoundaries |
 | اتصال به ویرایشگر در حضور نام همسان و ورودی ناقص | symbolFor، visibleSymbols | editorBindings |
+| انتساب به عنصر آرایه در شرط و ثبت یک‌بارهٔ اندیس | condition، target | indexedConditions |
+| پارامتر ناقص در درخت آزمایشی و حفظ جایگاه پارامترهای بعدی | parameters، signature | errorsAndStability |
 | حفظ فاز اول | بدون تغییر Parser/Lexer/CLI | bminor_tests، valid_sample، invalid_sample |
 
 تعداد خط یا کامیت معیار پوشش نیست. رفتار قابل مشاهدهٔ نمادها، پیام‌ها، ارجاع‌ها و پیشنهادهای قابل‌مشاهده مبنای assertionهاست.

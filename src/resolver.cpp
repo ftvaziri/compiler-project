@@ -15,7 +15,9 @@ Signature signature(const Node& n) {
     if (!type) return result;
     result.result.syntax = child(*type, 0);
     for (std::size_t i = 1; i < type->children.size(); ++i) {
-        if (const Node* param = child(*type, i)) result.parameters.push_back({child(*param, 0), {}});
+        const Node* param = child(*type, i);
+        const Node* syntax = param && param->kind == "ParamDecl" ? child(*param, 0) : nullptr;
+        result.parameters.push_back({syntax, {}});
     }
     return result;
 }
@@ -129,7 +131,9 @@ Resolver::Resolver(const Node& root, RangeProvider ranges) : ranges_(std::move(r
 
 void Resolver::typeExpressions(const Node& n, ScopeId scope, Flow& flow) {
     node_scopes_[&n] = scope;
-    if (n.kind == "Type" && n.token.lexeme == "function") {
+    if (n.kind == "Error") {
+        incomplete_scopes_.insert(scope);
+    } else if (n.kind == "Type" && n.token.lexeme == "function") {
         Flow signatureFlow = flow;
         parameters(n, makeScope(n, scope), signatureFlow);
     } else if (n.kind == "Type" && n.token.lexeme == "array") {
@@ -169,7 +173,13 @@ void Resolver::function(const Node& n, ScopeId enclosing, const Flow& globals) {
 void Resolver::parameters(const Node& type, ScopeId scope, Flow& flow) {
     node_scopes_[&type] = scope;
     if (auto result = child(type, 0)) typeExpressions(*result, scope, flow);
-    for (std::size_t i = 1; i < type.children.size(); ++i) if (auto param = child(type, i)) {
+    for (std::size_t i = 1; i < type.children.size(); ++i) {
+        auto param = child(type, i);
+        if (!param || param->kind != "ParamDecl") {
+            if (param) node_scopes_[param] = scope;
+            incomplete_scopes_.insert(scope);
+            continue;
+        }
         auto id = declare(*param, scope, SymbolKind::Parameter);
         if (id) { flow.initialized.insert(*id); symbols_[*id].is_initialized = true; }
         if (auto t = child(*param, 0)) typeExpressions(*t, scope, flow);
@@ -242,11 +252,24 @@ bool Resolver::condition(const Node& n, ScopeId scope, Flow& yes, Flow& no) {
     if (left && n.kind == "GroupExpr") return condition(*left, scope, yes, no);
     if (left && n.kind == "UnaryExpr" && n.token.lexeme == "!")
         return condition(*left, scope, no, yes);
-    // A scalar assignment has its RHS truth value. Visit the target just
+    // An assignment has its RHS truth value. Visit the target just
     // once, but carry the write into each reachable exit.
     if (n.kind == "BinaryExpr" && n.token.lexeme == "=" && left && child(n, 1)) {
         const Node* name = left;
         while (name && name->kind == "GroupExpr") name = child(*name, 0);
+        if (name && name->kind == "IndexExpr") {
+            bool valid = condition(*child(n, 1), scope, yes, no);
+            // The index runs after either RHS outcome. Carry its definite
+            // writes to both exits without losing facts specific to one exit.
+            Flow index = merge(yes, no);
+            bool bound = target(*left, scope, index, Access::Write);
+            for (Flow* exit : {&yes, &no}) {
+                if (!exit->reachable) continue;
+                exit->initialized.insert(index.initialized.begin(), index.initialized.end());
+                exit->uncertain.insert(index.uncertain.begin(), index.uncertain.end());
+            }
+            return valid && bound;
+        }
         if (name && name->kind == "Identifier") {
             bool valid = condition(*child(n, 1), scope, yes, no);
             bool bound = target(*left, scope, yes, Access::Write);
