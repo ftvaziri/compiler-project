@@ -157,11 +157,16 @@ int main(int argc, char* argv[]) {
             auto result = hoverAt(analysis, location);
 
             if (result) {
-                std::cout << result->name << '\n'
-                        << result->kind << '\n'
-                        << result->file << ':'
-                        << result->location.line << ':'
-                        << result->location.column << '\n';
+                std::cout << "Name: " << result->name << '\n'
+                          << "Kind: " << result->kind << '\n';
+                if (result->signature.empty()) {
+                        std::cout << "Type: " << result->type << '\n';
+                } else {
+                        std::cout << "Signature: " << result->signature << '\n';
+                }
+                std::cout << "Declared at: " << result->file << ':'
+                          << result->location.line << ':'
+                          << result->location.column << '\n';
             }
             else {
                 std::cout << "No symbol at this position\n";
