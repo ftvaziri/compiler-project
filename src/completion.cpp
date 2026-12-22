@@ -58,6 +58,52 @@ semantics::TypePtr expectedArgumentType(
     return result;
 }
 
+// True when a type name must follow: after ':', 'function' or 'array [size]'.
+bool expectsType(const std::vector<const Token*>& before) {
+    if (before.empty()) return false;
+
+    const std::string& last = before.back()->lexeme;
+    if (last == ":" || last == "function") return true;
+    if (last != "]") return false;
+
+    // Find the matching '[' and check that it belongs to an array type.
+    std::size_t depth = 0;
+    for (std::size_t i = before.size(); i-- > 0;) {
+        if (before[i]->lexeme == "]") {
+            ++depth;
+        } else if (before[i]->lexeme == "[" && --depth == 0) {
+            return i > 0 && before[i - 1]->lexeme == "array";
+        }
+    }
+    return false;
+}
+
+std::vector<std::string> typeCandidates(const Analysis& analysis,
+                                        std::size_t cursor) {
+    std::string last;
+    int parentheses = 0;
+
+    for (const auto& token : analysis.tokens()) {
+        if (token.location.offset >= cursor) break;
+        if (token.kind == TokenKind::Whitespace ||
+            token.kind == TokenKind::Comment) continue;
+        if (token.lexeme == "(") ++parentheses;
+        else if (token.lexeme == ")") --parentheses;
+        last = token.lexeme;
+    }
+
+    std::vector<std::string> types{"integer", "boolean", "char", "string"};
+    if (last == "function") {
+        types.push_back("void");
+        return types;
+    }
+
+    types.push_back("array");
+    // A parameter cannot have a function type here.
+    if (last == ":" && parentheses <= 0) types.push_back("function");
+    return types;
+}
+
 } // namespace
 
 std::optional<CompletionContextInfo> completionContextAt(
@@ -85,11 +131,11 @@ std::optional<CompletionContextInfo> completionContextAt(
 
     const auto& tokens = analysis.tokens();
 
-    const Token* previous = nullptr;
+    std::vector<const Token*> before;
     std::vector<std::size_t> argumentCounts;
 
     for (const auto& token : tokens) {
-        if (token.location.offset >= position.offset) {
+        if (token.location.offset >= prefixStart) {
             break;
         }
 
@@ -112,12 +158,12 @@ std::optional<CompletionContextInfo> completionContextAt(
             ++argumentCounts.back();
         }
 
-        previous = &token;
+        before.push_back(&token);
         }
 
         CompletionContext context = CompletionContext::Unknown;
 
-        if (previous && previous->lexeme == ":") {
+        if (expectsType(before)) {
             context = CompletionContext::ExpectedType;
         } else if (!argumentCounts.empty()) {
             context = CompletionContext::FunctionArgument;
@@ -160,6 +206,18 @@ std::vector<CompletionItem> completeAt(
     auto context = completionContextAt(analysis, position);
 
     if (!context) {
+        return items;
+    }
+
+        // A type position offers type names only, never symbols.
+    if (context->kind == CompletionContext::ExpectedType) {
+        for (const auto& type :
+             typeCandidates(analysis, context->replacementStart)) {
+            if (type.compare(0, context->prefix.size(), context->prefix) == 0) {
+                items.push_back({type, "type", "", context->replacementStart});
+            }
+        }
+
         return items;
     }
 
