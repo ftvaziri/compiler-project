@@ -199,6 +199,49 @@ void boundaryCases() {
     check(!d.has_location && !d.length, "unknown source metadata explicitly absent");
     check(unknown.result->symbolFor(identifier) == nullptr, "unresolved identifier has no false binding");
 }
+void editorBindings() {
+    const std::string source = "x: integer; f: function void() = { { x: integer = 1; print x; } print x; }";
+    Analysis analysis(source, "editor.bminor");
+    auto hover = [&](std::size_t offset) {
+        return hoverAt(analysis, Location{"editor.bminor", offset, 1, offset + 1});
+    };
+    auto inner = hover(source.find("print x") + 6);
+    auto outer = hover(source.rfind("print x") + 6);
+    check(inner && outer && inner->location.offset == source.rfind("x:") &&
+          outer->location.offset == 0, "hover uses the binding on each side of a block boundary");
+
+    const std::string partial = "f: function void() = { { resultHidden: integer; } result: integer; res";
+    Analysis incomplete(partial, "incomplete.bminor");
+    const auto items = completeAt(incomplete, incomplete.tokens().back().location);
+    check(items.size() == 1 && items.front().label == "result",
+          "completion at incomplete EOF excludes the sibling block");
+}
+void signatureAndFlowBoundaries() {
+    Fixture header("f: function void(cb: function void(arg: integer   ), y: integer)  ;");
+    check(header.visible(header.at("   )")) == std::vector<std::string>({"arg", "cb", "f"}),
+          "callback parameter visible through whitespace before its closing parenthesis");
+    check(header.visible(header.at(", y")) == std::vector<std::string>({"cb", "f"}),
+          "callback scope ends at its own closing parenthesis");
+    check(header.visible(header.at("  ;")) == std::vector<std::string>{"f"},
+          "prototype parameters expire before trailing whitespace");
+    Fixture nested("n: integer; f: function void(a: array [(n + 1)] integer /* ) */ );");
+    check(nested.visible(nested.at("/*")) == std::vector<std::string>({"a", "f", "n"}),
+          "grouping and comment text do not close a signature");
+    Fixture assigned(body("x: boolean; flag: boolean; if(flag = p && (x = true)) print x; print flag;"));
+    check(assigned.messages("Use before") == 0, "assignment condition retains RHS path facts");
+    auto flag = assigned.named("flag").front();
+    check(flag->references.size() == 2 && flag->references.front().access == Access::Write,
+          "condition target recorded once across both exits");
+    Fixture exits(body("x: integer; if(p) return 1; else { x = 1; return 2; }"));
+    check(!exits.named("x").front()->is_initialized, "two returns do not select an arbitrary exit");
+    Fixture diagnostic("f: function void() = {\n  tmp: integer;\n  print tmp;\n  tmp: integer;\n}");
+    const auto& messages = diagnostic.result->diagnostics();
+    check(messages.size() == 2 && messages[0].severity == Severity::Warning &&
+          messages[0].location.line == 3 && messages[0].location.column == 9 &&
+          messages[0].length == 3 && messages[1].severity == Severity::Error &&
+          messages[1].location.line == 4 && messages[1].location.column == 3 &&
+          messages[1].length == 3, "read and duplicate point at their exact identifier spans");
+}
 void resolutionRegressions() {
     Fixture spaced("  g: integer; // end\n");
     check(spaced.result->scopeAt(spaced.at("  ")) == ScopeId(0), "leading whitespace belongs to global scope");
@@ -645,7 +688,7 @@ void errorsAndStability() {
 
 int main() {
     try {
-        scopesAndBindings(); functionsAndOrder(); initialization(); visibilityAndMetadata(); boundaryCases(); resolutionRegressions(); errorsAndStability(); hoverQueries(); completionContextTests();
+        scopesAndBindings(); functionsAndOrder(); initialization(); visibilityAndMetadata(); boundaryCases(); editorBindings(); signatureAndFlowBoundaries(); resolutionRegressions(); errorsAndStability(); hoverQueries(); completionContextTests();
         std::cout << checks << " resolver checks passed\n";
         return 0;
     } catch (const std::exception& e) { std::cerr << "FAIL: " << e.what() << '\n'; return 1; }

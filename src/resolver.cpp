@@ -242,6 +242,21 @@ bool Resolver::condition(const Node& n, ScopeId scope, Flow& yes, Flow& no) {
     if (left && n.kind == "GroupExpr") return condition(*left, scope, yes, no);
     if (left && n.kind == "UnaryExpr" && n.token.lexeme == "!")
         return condition(*left, scope, no, yes);
+    // A scalar assignment has its RHS truth value. Visit the target just
+    // once, but carry the write into each reachable exit.
+    if (n.kind == "BinaryExpr" && n.token.lexeme == "=" && left && child(n, 1)) {
+        const Node* name = left;
+        while (name && name->kind == "GroupExpr") name = child(*name, 0);
+        if (name && name->kind == "Identifier") {
+            bool valid = condition(*child(n, 1), scope, yes, no);
+            bool bound = target(*left, scope, yes, Access::Write);
+            if (valid && bound) {
+                if (yes.reachable) initializeTarget(*name, yes);
+                if (no.reachable) initializeTarget(*name, no);
+            }
+            return valid && bound;
+        }
+    }
     if (n.kind == "BinaryExpr" && (n.token.lexeme == "&&" || n.token.lexeme == "||")) {
         const auto* right = child(n, 1);
         bool valid = left && condition(*left, scope, yes, no);
@@ -290,9 +305,10 @@ void Resolver::initializeTarget(const Node& n, Flow& flow) {
 }
 
 Resolver::Flow Resolver::merge(const Flow& a, const Flow& b) {
-    if (!a.reachable) return b;
-    if (!b.reachable) return a;
+    if (a.reachable != b.reachable) return a.reachable ? a : b;
+    // Even when neither branch continues, keep the summary symmetric.
     Flow result;
+    result.reachable = a.reachable;
     result.uncertain = a.uncertain;
     result.uncertain.insert(b.uncertain.begin(), b.uncertain.end());
     std::set_intersection(a.initialized.begin(), a.initialized.end(), b.initialized.begin(), b.initialized.end(),
@@ -418,8 +434,18 @@ std::unordered_map<const Node*, SourceRange> rangesFromTokens(const Node& root, 
     result[&root] = {tokens.front().location, tokens.back().location};
     std::map<std::size_t, SourceRange> blocks;
     std::vector<Location> open;
+    std::vector<Location> parentheses;
+    std::map<std::size_t, Location> closing;
     for (const auto& t : tokens) {
         if (t.kind != TokenKind::Delimiter) continue;
+        if (t.lexeme == "(") parentheses.push_back(t.location);
+        if (t.lexeme == ")" && !parentheses.empty()) {
+            Location end = t.location;
+            ++end.offset;
+            ++end.column;
+            closing.emplace(parentheses.back().offset, end);
+            parentheses.pop_back();
+        }
         if (t.lexeme == "{") open.push_back(t.location);
         else if (t.lexeme == "}" && !open.empty()) {
             Location end = t.location; ++end.offset; ++end.column;
@@ -442,14 +468,11 @@ std::unordered_map<const Node*, SourceRange> rangesFromTokens(const Node& root, 
             auto found = blocks.find(body->location.offset);
             if (found != blocks.end()) result[n] = {n->location, found->second.end, found->second.open_at_eof};
         }
-        if (n->kind == "FuncDecl" && !child(*n, 1)) {
-
-            if (auto type = child(*n, 0)) {
-                auto end = std::find_if(tokens.begin(), tokens.end(), [&](const Token& t) {
-                    return t.location.offset >= n->location.offset && t.lexeme == ";" && t.kind == TokenKind::Delimiter;
-                });
-                if (end != tokens.end()) result[type] = {type->location, end->location};
-            }
+        // A callback signature ends at its own ')', even inside another type.
+        if (n->kind == "Type" && n->token.lexeme == "function") {
+            auto pair = closing.lower_bound(n->location.offset);
+            if (pair != closing.end() && pair->second.offset >= n->end.offset)
+                result[n] = {n->location, pair->second};
         }
         for (const auto& c : n->children) if (c) pending.push_back(c.get());
     }
