@@ -87,6 +87,7 @@ private:
     struct Flow {
         std::set<SymbolId> initialized;
         bool reachable = true;
+        // No known uninitialized path, but missing syntax may hide writes.
         std::set<SymbolId> uncertain;
     };
     std::deque<Symbol> symbols_;
@@ -104,6 +105,7 @@ private:
     void message(const Node& node, Severity severity, const std::string& text);
     void parameters(const Node& type, ScopeId scope, Flow& flow);
     void function(const Node& node, ScopeId enclosing, const Flow& globals);
+    void controlledStatement(const Node& node, ScopeId scope, Flow& flow);
     void statement(const Node& node, ScopeId scope, Flow& flow, bool reuse_block = false);
     bool condition(const Node& node, ScopeId scope, Flow& yes, Flow& no);
     bool expression(const Node& node, ScopeId scope, Flow& flow, Access access = Access::Read);
