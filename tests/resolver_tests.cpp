@@ -199,6 +199,46 @@ void boundaryCases() {
     check(!d.has_location && !d.length, "unknown source metadata explicitly absent");
     check(unknown.result->symbolFor(identifier) == nullptr, "unresolved identifier has no false binding");
 }
+void resolutionRegressions() {
+    Fixture spaced("  g: integer; // end\n");
+    check(spaced.result->scopeAt(spaced.at("  ")) == ScopeId(0), "leading whitespace belongs to global scope");
+    check(spaced.visible(spaced.tokens.back().location) == std::vector<std::string>{"g"},
+          "global names visible after trailing trivia");
+    Fixture open("f: function void(p: integer) = { { x: integer; pri", true);
+    check(!open.parse_errors.empty() && open.visible(open.tokens.back().location) ==
+          std::vector<std::string>({"f", "p", "x"}), "EOF stays inside unclosed nested blocks");
+    Fixture closed("f: function void() = { x: integer; }");
+    check(closed.visible(closed.tokens.back().location) == std::vector<std::string>{"f"},
+          "closed function does not leak locals at EOF");
+
+    Fixture recovered(body("broken: integer = ; x: integer; print x; y: integer;"), true);
+    check(!recovered.parse_errors.empty() && recovered.result->hasIncompleteScopes(),
+          "parser recovery reaches resolver");
+    check(recovered.messages("Use before initialization: x") == 1 &&
+          recovered.messages("Unused variable: y") == 1, "error cannot affect later declarations");
+    Fixture other("bad: integer = ; f: function void() = { z: integer; print z; }", true);
+    check(!other.parse_errors.empty() && other.messages("Use before initialization: z") == 1,
+          "global error does not disable function analysis");
+    Fixture callback("apply: function void(cb: function integer(n: integer, n: integer)) = { print n; }");
+    check(callback.messages("Illegal duplicate declaration: n") == 1 &&
+          callback.messages("Undefined symbol: n") == 1, "callback parameters have their own scope");
+    Fixture bound("size: integer; f: function void(cb: function void(a: array [size] integer));");
+    check(bound.named("size").front()->references.size() == 1, "nested parameter bound is resolved");
+
+    Fixture constant(body("x: integer; if(true) x = 1; print x;"));
+    check(constant.messages("Use before") == 0, "true branch executes");
+    Fixture skipped(body("x: boolean; false && x; true || x; for(;false;) print x;"));
+    check(skipped.messages("Use before") == 0 && skipped.named("x").front()->references.size() == 3,
+          "unreachable reads still bind without flow warnings");
+    Fixture branches(body("x: boolean; if(p && (x = true)) print x; print x;"));
+    check(branches.messages("Use before") == 1 &&
+          branches.result->diagnostics().front().location.offset == branches.source.rfind("x;"),
+          "conditional write is definite only inside the true branch");
+    Fixture negated(body("x: boolean; if(!(p || (x = false))) print x;"));
+    check(negated.messages("Use before") == 0, "negated disjunction tracks the false exit");
+    Fixture forever(body("x: integer; for(;;) {} print x;"));
+    check(forever.messages("Use before") == 0, "no fallthrough after unconditional loop");
+}
 void errorsAndStability() {
     Fixture recovered(body("x: integer = ; y: integer = 2; print y; return 0;"), true);
     check(!recovered.parse_errors.empty() && recovered.named("y").size() == 1, "pipeline continues after parser Error node");
@@ -605,7 +645,7 @@ void errorsAndStability() {
 
 int main() {
     try {
-        scopesAndBindings(); functionsAndOrder(); initialization(); visibilityAndMetadata(); boundaryCases(); errorsAndStability(); hoverQueries(); completionContextTests();
+        scopesAndBindings(); functionsAndOrder(); initialization(); visibilityAndMetadata(); boundaryCases(); resolutionRegressions(); errorsAndStability(); hoverQueries(); completionContextTests();
         std::cout << checks << " resolver checks passed\n";
         return 0;
     } catch (const std::exception& e) { std::cerr << "FAIL: " << e.what() << '\n'; return 1; }
