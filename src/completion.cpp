@@ -261,7 +261,7 @@ std::vector<CompletionItem> completeAt(
         items.push_back({
             symbol.name,
             completionKindName(symbol.kind),
-            "",
+            semantics::typeName(symbol.type.resolved),
             context->replacementStart
         });
     }
