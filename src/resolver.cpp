@@ -12,7 +12,7 @@ bool array(const Symbol& s) { return s.type.syntax && s.type.syntax->token.lexem
 Signature signature(const Node& n) {
     Signature result;
     const Node* type = child(n, 0);
-    if (!type) return result;
+    if (!type || type->kind != "Type") return result;
     result.result.syntax = child(*type, 0);
     for (std::size_t i = 1; i < type->children.size(); ++i) {
         const Node* param = child(*type, i);
@@ -160,13 +160,20 @@ void Resolver::variable(const Node& n, ScopeId scope, Flow& flow, bool collected
 void Resolver::function(const Node& n, ScopeId enclosing, const Flow& globals) {
     node_scopes_[&n] = enclosing;
     const Node* type = child(n, 0);
-    if (!type) return;
     const Node* body = child(n, 1);
-
+    if (!type && !body) {
+        incomplete_scopes_.insert(enclosing);
+        return;
+    }
     ScopeId scope = makeScope(body ? n : *type, enclosing);
     node_scopes_[&n] = enclosing;
     Flow flow = globals;
-    parameters(*type, scope, flow);
+    if (type && type->kind == "Type") {
+        parameters(*type, scope, flow);
+    } else {
+        if (type) node_scopes_[type] = scope;
+        incomplete_scopes_.insert(scope);
+    }
     if (body) statement(*body, scope, flow, true);
 }
 
@@ -266,7 +273,9 @@ bool Resolver::condition(const Node& n, ScopeId scope, Flow& yes, Flow& no) {
             for (Flow* exit : {&yes, &no}) {
                 if (!exit->reachable) continue;
                 exit->initialized.insert(index.initialized.begin(), index.initialized.end());
-                exit->uncertain.insert(index.uncertain.begin(), index.uncertain.end());
+                for (auto id : index.uncertain)
+                    if (!exit->initialized.count(id)) exit->uncertain.insert(id);
+                for (auto id : index.initialized) exit->uncertain.erase(id);
             }
             return valid && bound;
         }
@@ -323,6 +332,7 @@ void Resolver::initializeTarget(const Node& n, Flow& flow) {
     if (n.kind != "Identifier") return;
     auto found = bindings_.find(&n);
     if (found == bindings_.end() || symbols_[found->second].kind == SymbolKind::Function) return;
+    flow.uncertain.erase(found->second);
     flow.initialized.insert(found->second);
     symbols_[found->second].is_initialized = true;
 }
@@ -332,11 +342,23 @@ Resolver::Flow Resolver::merge(const Flow& a, const Flow& b) {
     // Even when neither branch continues, keep the summary symmetric.
     Flow result;
     result.reachable = a.reachable;
-    result.uncertain = a.uncertain;
-    result.uncertain.insert(b.uncertain.begin(), b.uncertain.end());
+    // A known uninitialized path is sufficient for a warning even if the
+    // other path lost syntax. Only suppress a read when all paths are
+    // either initialized or uncertain and at least one is uncertain.
+    for (auto id : a.uncertain)
+        if (b.initialized.count(id) || b.uncertain.count(id)) result.uncertain.insert(id);
+    for (auto id : b.uncertain)
+        if (a.initialized.count(id)) result.uncertain.insert(id);
     std::set_intersection(a.initialized.begin(), a.initialized.end(), b.initialized.begin(), b.initialized.end(),
                           std::inserter(result.initialized, result.initialized.end()));
     return result;
+}
+
+void Resolver::controlledStatement(const Node& n, ScopeId scope, Flow& flow) {
+    // The grammar accepts a declaration as the entire body without braces.
+    // Its lifetime is that single statement, just as in a one-item block.
+    if (n.kind == "VarDecl" || n.kind == "FuncDecl") scope = makeScope(n, scope);
+    statement(n, scope, flow);
 }
 
 void Resolver::statement(const Node& n, ScopeId scope, Flow& flow, bool reuse_block) {
@@ -358,8 +380,8 @@ void Resolver::statement(const Node& n, ScopeId scope, Flow& flow, bool reuse_bl
     if (n.kind == "IfStmt") {
         Flow yes = flow, no = flow;
         if (auto cond = child(n, 0)) condition(*cond, scope, yes, no);
-        if (auto body = child(n, 1)) statement(*body, scope, yes);
-        if (auto body = child(n, 2)) statement(*body, scope, no);
+        if (auto body = child(n, 1)) controlledStatement(*body, scope, yes);
+        if (auto body = child(n, 2)) controlledStatement(*body, scope, no);
         flow = merge(yes, no);
         return;
     }
@@ -372,11 +394,9 @@ void Resolver::statement(const Node& n, ScopeId scope, Flow& flow, bool reuse_bl
                 flow.reachable = false; // no break statement in this grammar
             } else condition(*cond, scope, iteration, flow);
         }
-        if (auto body = child(n, 3)) statement(*body, scope, iteration);
+        if (auto body = child(n, 3)) controlledStatement(*body, scope, iteration);
         if (auto update = child(n, 2)) expression(*update, scope, iteration);
-        // A later iteration may contain lost syntax, but its writes are not definite.
-        if (iteration.reachable)
-            flow.uncertain.insert(iteration.uncertain.begin(), iteration.uncertain.end());
+        // The condition's false exit may skip the entire body, including errors.
         return;
     }
     expression(n, scope, flow);
@@ -422,6 +442,8 @@ std::vector<SymbolId> Resolver::visibleSymbols(const Location& at) const {
 std::vector<SymbolId> Resolver::visibleSymbols(ScopeId scope, const Location& at) const {
     std::map<std::string, SymbolId> visible;
     if (scope >= scopes_.size()) return {};
+    const auto& range = scopes_[scope].range;
+    if (position_queries_complete_ && range && !contains(*range, at, scope == 0)) return {};
     for (;;) {
         for (const auto& entry : scopes_[scope].names) {
             const auto& s = symbols_[entry.second];
