@@ -216,6 +216,24 @@ void editorBindings() {
     check(items.size() == 1 && items.front().label == "result",
           "completion at incomplete EOF excludes the sibling block");
 }
+void indexedConditions() {
+    Fixture always(body("a: array [1] boolean; x: integer; if(a[0] = true) x = 1; return x;"));
+    check(always.messages("Use before") == 0, "indexed assignment keeps a true condition");
+    Fixture never(body("a: array [1] boolean; x: integer; if(a[0] = false) print x; print x;"));
+    check(never.messages("Use before") == 1 &&
+          never.result->diagnostics().front().location.offset == never.source.rfind("x;"),
+          "only reachable read warns after a false indexed assignment");
+    Fixture paths(body("a: array [1] boolean; x: boolean; i: integer; "
+                       "if(a[i = 0] = p && (x = true)) print x; print i; print x;"));
+    check(paths.messages("Use before") == 1 &&
+          paths.result->diagnostics().front().location.offset == paths.source.rfind("x;"),
+          "index writes reach both paths while short-circuit writes stay conditional");
+    check(paths.named("i").front()->references.size() == 2 &&
+          paths.named("a").front()->references.size() == 1, "index and target visited once");
+    Fixture index(body("a: array [1] boolean; i: integer; if(a[i] = false) return 1;"));
+    check(index.messages("Use before initialization: i") == 1,
+          "index is evaluated even when assigned value is false");
+}
 void signatureAndFlowBoundaries() {
     Fixture header("f: function void(cb: function void(arg: integer   ), y: integer)  ;");
     check(header.visible(header.at("   )")) == std::vector<std::string>({"arg", "cb", "f"}),
@@ -307,6 +325,16 @@ void errorsAndStability() {
         partialIdentifier.messages("Undefined") == 1,
         "partial identifier remains in AST for semantic analysis"
     );
+    // Simulate recovery inside a parameter list independently of the parser.
+    Fixture header("f: function integer(bad: integer, good: integer) = { return good; }");
+    auto& params = header.tree->children[0]->children[0]->children;
+    params[1] = std::make_unique<Node>("Error", params[1]->token);
+    header.analyze();
+    check(header.result->hasIncompleteScopes() && header.named("bad").empty() &&
+          header.result->symbolFor(*params[1]) == nullptr, "error token is not a parameter");
+    check(header.named("good").front()->references.size() == 1 &&
+          header.named("f").front()->signatures.front().signature.parameters.size() == 2,
+          "later parameter still resolves without shifting signature slots");
     // Explicit partial-AST fixture, distinct from the preceding pipeline test.
     Fixture partial(body("x: integer; print x;"));
     auto& block = *partial.tree->children[0]->children[1];
@@ -688,7 +716,7 @@ void errorsAndStability() {
 
 int main() {
     try {
-        scopesAndBindings(); functionsAndOrder(); initialization(); visibilityAndMetadata(); boundaryCases(); editorBindings(); signatureAndFlowBoundaries(); resolutionRegressions(); errorsAndStability(); hoverQueries(); completionContextTests();
+        scopesAndBindings(); functionsAndOrder(); initialization(); visibilityAndMetadata(); boundaryCases(); editorBindings(); indexedConditions(); signatureAndFlowBoundaries(); resolutionRegressions(); errorsAndStability(); hoverQueries(); completionContextTests();
         std::cout << checks << " resolver checks passed\n";
         return 0;
     } catch (const std::exception& e) { std::cerr << "FAIL: " << e.what() << '\n'; return 1; }
