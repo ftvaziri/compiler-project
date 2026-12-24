@@ -402,7 +402,23 @@ TypePtr TypeChecker::expression(const Node& node) {
         }
         if (op == "==" || op == "!=") {
             if (isError(left) || isError(right)) return remember(node, errorType());
-            if (!isScalar(left) || !isScalar(right) || !sameType(left, right)) {
+
+            // Point diagnostics at each operand that is not scalar. If both are
+            // non-scalar, both source locations are useful; if both are scalar
+            // but have different types, the right operand is the one that
+            // conflicts with the left operand's type.
+            const bool leftScalar = isScalar(left);
+            const bool rightScalar = isScalar(right);
+            if (!leftScalar || !rightScalar) {
+                if (!leftScalar && child(node, 0))
+                    report(*child(node, 0), Severity::Error,
+                           "equality operands must have the same scalar type");
+                if (!rightScalar && child(node, 1))
+                    report(*child(node, 1), Severity::Error,
+                           "equality operands must have the same scalar type");
+                return remember(node, errorType());
+            }
+            if (!sameType(left, right)) {
                 report(child(node, 1) ? *child(node, 1) : node, Severity::Error,
                        "equality operands must have the same scalar type");
                 return remember(node, errorType());
