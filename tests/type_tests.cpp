@@ -202,6 +202,49 @@ void unknownSymbolDoesNotCascade() {
     check(f.errors() == 0, "Type Checker suppresses follow-up errors for an unresolved identifier");
 }
 
+
+void phaseTwoRegressionCases() {
+    Fixture prototype(R"(
+        calculate: function integer(value: integer);
+        calculate: function boolean(value: boolean) = { return value; }
+        main: function integer() = { return 0; }
+    )");
+    check(prototype.contains("incompatible with the previous signature"),
+          "incompatible prototype is diagnosed");
+    check(!prototype.contains("return type mismatch"),
+          "definition body is checked against its own signature, not the old prototype");
+
+    Fixture missingReturn(R"(
+        noReturn: function integer() = { value: integer = 3; }
+        oneBranch: function integer(flag: boolean) = {
+            if (flag) return 1;
+        }
+        bothBranches: function integer(flag: boolean) = {
+            if (flag) return 1;
+            else return 2;
+        }
+        main: function integer() = { return bothBranches(true); }
+    )");
+    int missing = 0;
+    for (const auto& diagnostic : missingReturn.checker->diagnostics())
+        if (diagnostic.message.find("may reach the end without returning") != std::string::npos) ++missing;
+    check(missing == 2, "non-void functions require a return on every reachable branch");
+
+    Fixture operandLocation(R"(
+        main: function integer() = {
+            value: integer = true + 1;
+            return 0;
+        }
+    )");
+    bool pointsAtOperand = false;
+    for (const auto& diagnostic : operandLocation.checker->diagnostics()) {
+        if (diagnostic.message.find("arithmetic operator requires integer operands") != std::string::npos) {
+            pointsAtOperand = diagnostic.location.line == 3 && diagnostic.location.column == 30;
+        }
+    }
+    check(pointsAtOperand, "binary operand diagnostics point to the incompatible operand token");
+}
+
 void returnAndOperators() {
     Fixture integerLimits("min: integer = -9223372036854775808; tooLarge: integer = 9223372036854775808; main: function integer() = { return min; }");
     check(integerLimits.errors() == 1 && integerLimits.contains("outside the signed 64-bit range"),

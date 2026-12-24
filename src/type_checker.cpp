@@ -156,7 +156,7 @@ void TypeChecker::check() {
     diagnostics_.clear();
     symbol_types_.clear();
     node_types_.clear();
-
+    declaration_types_.clear();
 
     for (const auto& symbol : resolver_.symbols()) {
         if (symbol.kind == SymbolKind::Function) continue;
@@ -173,6 +173,7 @@ void TypeChecker::check() {
             const auto& declaration = symbol.signatures[i];
             const Node* typeNode = child(*declaration.node, 0);
             TypePtr functionType = fromTypeNode(typeNode);
+            declaration_types_[declaration.node] = functionType;
             std::vector<TypePtr> params;
             if (functionType && functionType->kind == TypeKind::Function) params = functionType->parameters;
             resolver_.setFunctionSignatureTypes(symbol.id, i,
@@ -214,14 +215,35 @@ void TypeChecker::declaration(const Node& node) {
 }
 
 void TypeChecker::function(const Node& node) {
-    const Symbol* symbol = resolver_.symbolFor(node);
-    TypePtr functionType = symbol ? typeOf(symbol->id) : fromTypeNode(child(node, 0));
+    auto declared = declaration_types_.find(&node);
+    TypePtr functionType = declared == declaration_types_.end()
+        ? fromTypeNode(child(node, 0)) : declared->second;
     if (!child(node, 1)) return; // prototype
     TypePtr previous = current_return_type_;
     current_return_type_ = functionType && functionType->kind == TypeKind::Function
         ? functionType->result : errorType();
-    statement(*child(node, 1));
+    const Node& body = *child(node, 1);
+    statement(body);
+    if (current_return_type_ && current_return_type_->kind != TypeKind::Void &&
+        !isError(current_return_type_) && !guaranteesReturn(body)) {
+        report(body, Severity::Error,
+               "non-void function may reach the end without returning a value");
+    }
     current_return_type_ = std::move(previous);
+}
+
+bool TypeChecker::guaranteesReturn(const Node& node) const {
+    if (node.kind == "ReturnStmt") return true;
+    if (node.kind == "BlockStmt") {
+        for (const auto& item : node.children)
+            if (item && guaranteesReturn(*item)) return true;
+        return false;
+    }
+    if (node.kind == "IfStmt") {
+        return child(node, 1) && child(node, 2) &&
+               guaranteesReturn(*child(node, 1)) && guaranteesReturn(*child(node, 2));
+    }
+    return false;
 }
 
 TypePtr TypeChecker::initializer(const Node& node, const TypePtr& expected) {
@@ -303,8 +325,8 @@ TypePtr TypeChecker::expression(const Node& node) {
         } else operand = operandNode ? expression(*operandNode) : errorType();
         if (isError(operand)) return remember(node, errorType());
         const bool valid = node.token.lexeme == "-"
-            ? require(node, operand, primitiveFor("integer"), "unary '-' requires an integer operand")
-            : require(node, operand, primitiveFor("boolean"), "unary '!' requires a boolean operand");
+            ? (operandNode && require(*operandNode, operand, primitiveFor("integer"), "unary '-' requires an integer operand"))
+            : (operandNode && require(*operandNode, operand, primitiveFor("boolean"), "unary '!' requires a boolean operand"));
         return remember(node, valid
             ? (node.token.lexeme == "-" ? primitiveFor("integer") : primitiveFor("boolean"))
             : errorType());
@@ -325,7 +347,8 @@ TypePtr TypeChecker::expression(const Node& node) {
         TypePtr base = child(node, 0) ? expression(*child(node, 0)) : errorType();
         TypePtr index = child(node, 1) ? expression(*child(node, 1)) : errorType();
         if (isError(base) || isError(index)) return remember(node, errorType());
-        bool validIndex = require(node, index, primitiveFor("integer"), "array index must be an integer");
+        bool validIndex = child(node, 1) &&
+            require(*child(node, 1), index, primitiveFor("integer"), "array index must be an integer");
         if (base->kind != TypeKind::Array) {
             report(node, Severity::Error, "indexing requires an array expression");
             return remember(node, errorType());
@@ -367,32 +390,34 @@ TypePtr TypeChecker::expression(const Node& node) {
                 report(*child(node, 0), Severity::Error, "left side of assignment is not assignable");
                 valid = false;
             }
-            valid = require(node, right, left, "assignment type mismatch") && valid;
+            if (child(node, 1))
+                valid = require(*child(node, 1), right, left, "assignment type mismatch") && valid;
             return remember(node, valid ? left : errorType());
         }
         if (op == "&&" || op == "||") {
             if (isError(left) || isError(right)) return remember(node, errorType());
-            bool validLeft = require(node, left, primitiveFor("boolean"), "logical operator requires boolean operands");
-            bool validRight = require(node, right, primitiveFor("boolean"), "logical operator requires boolean operands");
+            bool validLeft = child(node, 0) && require(*child(node, 0), left, primitiveFor("boolean"), "logical operator requires boolean operands");
+            bool validRight = child(node, 1) && require(*child(node, 1), right, primitiveFor("boolean"), "logical operator requires boolean operands");
             return remember(node, validLeft && validRight ? primitiveFor("boolean") : errorType());
         }
         if (op == "==" || op == "!=") {
             if (isError(left) || isError(right)) return remember(node, errorType());
             if (!isScalar(left) || !isScalar(right) || !sameType(left, right)) {
-                report(node, Severity::Error, "equality operands must have the same scalar type");
+                report(child(node, 1) ? *child(node, 1) : node, Severity::Error,
+                       "equality operands must have the same scalar type");
                 return remember(node, errorType());
             }
             return remember(node, primitiveFor("boolean"));
         }
         if (op == "<" || op == "<=" || op == ">" || op == ">=") {
             if (isError(left) || isError(right)) return remember(node, errorType());
-            bool validLeft = require(node, left, primitiveFor("integer"), "relational operator requires integer operands");
-            bool validRight = require(node, right, primitiveFor("integer"), "relational operator requires integer operands");
+            bool validLeft = child(node, 0) && require(*child(node, 0), left, primitiveFor("integer"), "relational operator requires integer operands");
+            bool validRight = child(node, 1) && require(*child(node, 1), right, primitiveFor("integer"), "relational operator requires integer operands");
             return remember(node, validLeft && validRight ? primitiveFor("boolean") : errorType());
         }
         if (isError(left) || isError(right)) return remember(node, errorType());
-        bool validLeft = require(node, left, primitiveFor("integer"), "arithmetic operator requires integer operands");
-        bool validRight = require(node, right, primitiveFor("integer"), "arithmetic operator requires integer operands");
+        bool validLeft = child(node, 0) && require(*child(node, 0), left, primitiveFor("integer"), "arithmetic operator requires integer operands");
+        bool validRight = child(node, 1) && require(*child(node, 1), right, primitiveFor("integer"), "arithmetic operator requires integer operands");
         return remember(node, validLeft && validRight ? primitiveFor("integer") : errorType());
     }
     return remember(node, errorType());
