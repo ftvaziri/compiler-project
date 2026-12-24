@@ -2,8 +2,10 @@
 #include "parser.hpp"
 #include "resolver.hpp"
 #include "type_checker.hpp"
+#include <algorithm>
 #include <iostream>
 #include <stdexcept>
+#include <utility>
 
 using namespace semantics;
 namespace {
@@ -243,6 +245,51 @@ void phaseTwoRegressionCases() {
         }
     }
     check(pointsAtOperand, "binary operand diagnostics point to the incompatible operand token");
+
+    const std::string equalitySource = R"(
+        main: function integer() = {
+            data: array [2] integer = {1, 2};
+            leftBad: boolean = data == 1;
+            rightBad: boolean = 1 == data;
+            bothBad: boolean = data == data;
+            return 0;
+        }
+    )";
+    Fixture equalityLocation(equalitySource);
+    auto locationOf = [&equalitySource](const std::string& marker, std::size_t offsetWithinMarker = 0) {
+        const std::size_t markerOffset = equalitySource.find(marker);
+        const std::size_t offset = markerOffset == std::string::npos
+            ? std::string::npos : markerOffset + offsetWithinMarker;
+        if (offset == std::string::npos) throw std::runtime_error("test marker not found: " + marker);
+        const std::size_t line = 1 + static_cast<std::size_t>(
+            std::count(equalitySource.begin(), equalitySource.begin() + static_cast<std::ptrdiff_t>(offset), '\n'));
+        const std::size_t previousNewline = equalitySource.rfind('\n', offset);
+        const std::size_t lineStart = previousNewline == std::string::npos ? 0 : previousNewline + 1;
+        const std::size_t column = offset - lineStart + 1;
+        return std::pair<std::size_t, std::size_t>{line, column};
+    };
+    auto hasDiagnosticAt = [&equalityLocation](const std::pair<std::size_t, std::size_t>& expected) {
+        for (const auto& diagnostic : equalityLocation.checker->diagnostics()) {
+            if (diagnostic.message.find("equality operands must have the same scalar type") != std::string::npos &&
+                diagnostic.location.line == expected.first && diagnostic.location.column == expected.second)
+                return true;
+        }
+        return false;
+    };
+    check(hasDiagnosticAt(locationOf("data == 1")),
+          "equality diagnostics point to a non-scalar left operand");
+    check(hasDiagnosticAt(locationOf("rightBad: boolean = 1 == data;", std::string("rightBad: boolean = 1 == ").size())),
+          "equality diagnostics point to a non-scalar right operand");
+    const std::size_t bothOffset = equalitySource.find("data == data");
+    const std::size_t rightBothOffset = bothOffset + std::string("data == ").size();
+    const std::size_t rightBothLine = 1 + static_cast<std::size_t>(
+        std::count(equalitySource.begin(), equalitySource.begin() + static_cast<std::ptrdiff_t>(rightBothOffset), '\n'));
+    const std::size_t rightBothNewline = equalitySource.rfind('\n', rightBothOffset);
+    const std::size_t rightBothLineStart = rightBothNewline == std::string::npos ? 0 : rightBothNewline + 1;
+    const std::pair<std::size_t, std::size_t> rightBothLocation{
+        rightBothLine, rightBothOffset - rightBothLineStart + 1};
+    check(hasDiagnosticAt(locationOf("data == data")) && hasDiagnosticAt(rightBothLocation),
+          "equality diagnostics report both non-scalar operands when both are invalid");
 }
 
 void returnAndOperators() {
@@ -263,7 +310,8 @@ void returnAndOperators() {
 }
 int main() {
     try {
-        typeModel(); validPrograms(); invalidPrograms(); arraysAndFunctions(); literalAndOperatorMatrix(); errorTypePropagation(); unknownSymbolDoesNotCascade(); returnAndOperators();
+        typeModel(); validPrograms(); invalidPrograms(); arraysAndFunctions(); literalAndOperatorMatrix();
+        errorTypePropagation(); unknownSymbolDoesNotCascade(); phaseTwoRegressionCases(); returnAndOperators();
         std::cout << checks << " type checks passed\n";
         return 0;
     } catch (const std::exception& error) {
