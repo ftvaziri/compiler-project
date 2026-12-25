@@ -29,5 +29,10 @@ int main() {
     ok = check("f(|", "alpha") && ok;
     ok = check("f(f(alpha, |), beta);\n}", "beta") && ok;
     ok = check("f((|), beta);\n}", "alpha") && ok;
+
+    // Locals stay visible in an unfinished function at end of file.
+    ok = check("alp|", "alpha") && ok;
+    ok = check("alp|\n", "alpha") && ok;
+
     return ok ? 0 : 1;
 }
