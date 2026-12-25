@@ -269,6 +269,21 @@ void indexedConditions() {
     check(index.messages("Use before initialization: i") == 1,
           "index is evaluated even when assigned value is false");
 }
+void comparisonAndSizeFlow() {
+    Fixture equality(body("x: boolean; if ((p && (x = true)) == true) print x; print x;"));
+    check(equality.messages("Use before initialization: x") == 1 &&
+          equality.result->diagnostics().front().location.offset == equality.source.rfind("x;"),
+          "only the read after the conditional may lack a write");
+    check(equality.named("x").front()->references.size() == 3, "comparison visits each use once");
+    Fixture reverse(body("x: boolean; if ((true) != (p || (x = false))) print x;"));
+    check(reverse.messages("Use before") == 0, "left literal and inequality preserve the false exit");
+    Fixture other(body("x: boolean; if ((p && (x = true)) == false) print x;"));
+    check(other.messages("Use before") == 1, "short-circuit path still warns");
+    Fixture size(body("i: integer; a: array [i = 2] integer; print i;"));
+    check(size.messages("Use before initialization: i") == 1 &&
+          !size.named("i").front()->is_initialized && size.named("i").front()->references.size() == 2,
+          "invalid array size binds names without a runtime write");
+}
 void signatureAndFlowBoundaries() {
     Fixture header("f: function void(cb: function void(arg: integer   ), y: integer)  ;");
     check(header.visible(header.at("   )")) == std::vector<std::string>({"arg", "cb", "f"}),
@@ -758,7 +773,7 @@ void errorsAndStability() {
 
 int main() {
     try {
-        scopesAndBindings(); functionsAndOrder(); initialization(); visibilityAndMetadata(); boundaryCases(); editorBindings(); controlledDeclarations(); partialPaths(); indexedConditions(); signatureAndFlowBoundaries(); resolutionRegressions(); errorsAndStability(); hoverQueries(); completionContextTests();
+        scopesAndBindings(); functionsAndOrder(); initialization(); visibilityAndMetadata(); boundaryCases(); editorBindings(); controlledDeclarations(); partialPaths(); indexedConditions(); comparisonAndSizeFlow(); signatureAndFlowBoundaries(); resolutionRegressions(); errorsAndStability(); hoverQueries(); completionContextTests();
         std::cout << checks << " resolver checks passed\n";
         return 0;
     } catch (const std::exception& e) { std::cerr << "FAIL: " << e.what() << '\n'; return 1; }

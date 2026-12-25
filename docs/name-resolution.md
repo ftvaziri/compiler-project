@@ -166,6 +166,7 @@ ctest --test-dir build/resolution-sanitize --output-on-failure
 | پارامتر ناقص در درخت آزمایشی و حفظ جایگاه پارامترهای بعدی | parameters، signature | errorsAndStability |
 | اعلان تک‌دستوری، خروج از حوزه و نام‌های همسان | controlledStatement، visibleSymbols | controlledDeclarations |
 | ترکیب مسیر ناقص و سالم، حلقه و بدنهٔ بدون نوع | merge، statement، function | partialPaths، errorsAndStability |
+| مقایسهٔ شرط با ثابت بولی و جداسازی اثر اندازهٔ آرایه از اجرای برنامه | condition، typeExpressions | comparisonAndSizeFlow |
 | حفظ فاز اول | بدون تغییر Parser/Lexer/CLI | bminor_tests، valid_sample، invalid_sample |
 
 تعداد خط یا کامیت معیار پوشش نیست. رفتار قابل مشاهدهٔ نمادها، پیام‌ها، ارجاع‌ها و پیشنهادهای قابل‌مشاهده مبنای assertionهاست.

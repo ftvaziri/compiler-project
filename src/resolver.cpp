@@ -137,7 +137,12 @@ void Resolver::typeExpressions(const Node& n, ScopeId scope, Flow& flow) {
         Flow signatureFlow = flow;
         parameters(n, makeScope(n, scope), signatureFlow);
     } else if (n.kind == "Type" && n.token.lexeme == "array") {
-        if (auto size = child(n, 0)) expression(*size, scope, flow);
+        if (auto size = child(n, 0)) {
+            // Array bounds must be constant. Resolve references for diagnostics
+            // and hover, but an invalid assignment here never runs.
+            Flow boundFlow = flow;
+            expression(*size, scope, boundFlow);
+        }
         if (auto element = child(n, 1)) typeExpressions(*element, scope, flow);
     }
 }
@@ -259,6 +264,23 @@ bool Resolver::condition(const Node& n, ScopeId scope, Flow& yes, Flow& no) {
     if (left && n.kind == "GroupExpr") return condition(*left, scope, yes, no);
     if (left && n.kind == "UnaryExpr" && n.token.lexeme == "!")
         return condition(*left, scope, no, yes);
+    // A comparison with a boolean literal either preserves or swaps
+    // the two exits. Joining them here would lose short-circuit writes.
+    if (n.kind == "BinaryExpr" && (n.token.lexeme == "==" || n.token.lexeme == "!=")
+        && left && child(n, 1)) {
+        for (std::size_t i : {0u, 1u}) {
+            const Node* literal = child(n, i);
+            while (literal && literal->kind == "GroupExpr") literal = child(*literal, 0);
+            if (!literal || literal->kind != "Literal") continue;
+            const auto& value = literal->token.lexeme;
+            if (value != "true" && value != "false") continue;
+            expression(*child(n, i), scope, yes);
+            const auto& other = *child(n, 1 - i);
+            const bool preserve = (value == "true") == (n.token.lexeme == "==");
+            return preserve ? condition(other, scope, yes, no)
+                            : condition(other, scope, no, yes);
+        }
+    }
     // An assignment has its RHS truth value. Visit the target just
     // once, but carry the write into each reachable exit.
     if (n.kind == "BinaryExpr" && n.token.lexeme == "=" && left && child(n, 1)) {
