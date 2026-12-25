@@ -18,6 +18,17 @@ TypePtr primitiveFor(const std::string& name) {
     if (name == "void") return Type::primitive(TypeKind::Void);
     return errorType();
 }
+
+// Parentheses do not change a boolean constant's value.  Unwrap nested
+// GroupExpr nodes so control-flow analysis treats (true) like true.
+std::optional<bool> constantBoolean(const Node* node) {
+    while (node && node->kind == "GroupExpr") node = child(*node, 0);
+    if (!node || node->kind != "Literal" || node->token.kind != TokenKind::Boolean)
+        return std::nullopt;
+    if (node->token.lexeme == "true") return true;
+    if (node->token.lexeme == "false") return false;
+    return std::nullopt;
+}
 }
 
 TypeChecker::TypeChecker(Node& root, Resolver& resolver) : root_(root), resolver_(resolver) {}
@@ -276,9 +287,7 @@ bool TypeChecker::guaranteesReturn(const Node& node) const {
         const Node* thenBranch = child(node, 1);
         const Node* elseBranch = child(node, 2);
         // A statically true condition makes the else branch unreachable.
-        if (condition && condition->kind == "Literal" &&
-            condition->token.kind == TokenKind::Boolean &&
-            condition->token.lexeme == "true")
+        if (constantBoolean(condition).value_or(false))
             return thenBranch && guaranteesReturn(*thenBranch);
         return thenBranch && elseBranch &&
                guaranteesReturn(*thenBranch) && guaranteesReturn(*elseBranch);
@@ -286,9 +295,7 @@ bool TypeChecker::guaranteesReturn(const Node& node) const {
     if (node.kind == "ForStmt") {
         const Node* condition = child(node, 1);
         const bool hasNoCondition = !condition || condition->kind == "Omitted";
-        const bool conditionIsTrue = condition && condition->kind == "Literal" &&
-            condition->token.kind == TokenKind::Boolean &&
-            condition->token.lexeme == "true";
+        const bool conditionIsTrue = constantBoolean(condition).value_or(false);
         // There is no break statement in BMinor, so an unconditional loop
         // cannot fall through to the end of the function.
         return hasNoCondition || conditionIsTrue;

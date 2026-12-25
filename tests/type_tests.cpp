@@ -301,8 +301,14 @@ void guaranteedReturnAndConstantArrayExpressions() {
         knownTrue: function integer() = {
             if (true) return 1;
         }
+        knownTrueParenthesized: function integer() = {
+            if (((true))) return 1;
+        }
         loopConditionTrue: function integer() = {
             for (; true; ) print 1;
+        }
+        loopConditionTrueParenthesized: function integer() = {
+            for (; ((true)); ) print 1;
         }
         main: function integer() = { return 0; }
     )");
@@ -311,7 +317,16 @@ void guaranteedReturnAndConstantArrayExpressions() {
         if (diagnostic.message.find("may reach the end without returning") != std::string::npos)
             ++missingReturns;
     check(missingReturns == 0,
-          "unconditional loops and if(true) do not produce false missing-return diagnostics");
+          "unconditional loops and parenthesized if(true) do not produce false missing-return diagnostics");
+
+    Fixture knownFalse(R"(
+        knownFalse: function integer() = {
+            if (((false))) return 1;
+        }
+        main: function integer() = { return 0; }
+    )");
+    check(knownFalse.contains("may reach the end without returning"),
+          "parenthesized if(false) does not incorrectly guarantee a return");
 
     Fixture power(R"(
         values: array [1^64] integer = {7};
