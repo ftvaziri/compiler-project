@@ -67,7 +67,7 @@ Analysis::Analysis(std::string source, std::string file)
         typeChecker.diagnostics().end()
     );
 
-    // Keep the public analysis result free of duplicate reports as well.
+
     DiagnosticEngine uniqueDiagnostics;
     uniqueDiagnostics.append(diagnostics_);
     diagnostics_ = uniqueDiagnostics.diagnostics();

@@ -38,8 +38,8 @@ public:
     }
 
 private:
-    // Declaration order matters:
-    // Resolver must be destroyed before the AST.
+    
+
     std::string source_;
     std::string file_;
 
