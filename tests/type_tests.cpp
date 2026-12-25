@@ -292,6 +292,63 @@ void phaseTwoRegressionCases() {
           "equality diagnostics report both non-scalar operands when both are invalid");
 }
 
+
+void guaranteedReturnAndConstantArrayExpressions() {
+    Fixture guaranteed(R"(
+        loopForever: function integer() = {
+            for (;;) return 1;
+        }
+        knownTrue: function integer() = {
+            if (true) return 1;
+        }
+        loopConditionTrue: function integer() = {
+            for (; true; ) print 1;
+        }
+        main: function integer() = { return 0; }
+    )");
+    int missingReturns = 0;
+    for (const auto& diagnostic : guaranteed.checker->diagnostics())
+        if (diagnostic.message.find("may reach the end without returning") != std::string::npos)
+            ++missingReturns;
+    check(missingReturns == 0,
+          "unconditional loops and if(true) do not produce false missing-return diagnostics");
+
+    Fixture power(R"(
+        values: array [1^64] integer = {7};
+        main: function integer() = { return values[0]; }
+    )");
+    check(power.errors() == 0,
+          "constant array sizes support large exponents when the result fits in signed 64-bit");
+
+    Fixture overflow(R"(
+        values: array [2^63] integer;
+        main: function integer() = { return 0; }
+    )");
+    check(overflow.contains("array size must be a positive integer constant"),
+          "overflowing constant array-size expressions are rejected");
+}
+
+
+void parenthesizedReturnDiagnosticRange() {
+    const std::string source = R"(
+main: function integer() = {
+    return (true);
+}
+)";
+    Fixture f(source);
+    bool exactOpeningParenRange = false;
+    for (const auto& diagnostic : f.checker->diagnostics()) {
+        if (diagnostic.message.find("return type mismatch") != std::string::npos) {
+            exactOpeningParenRange =
+                diagnostic.location.line == 3 &&
+                diagnostic.location.column == 12 &&
+                diagnostic.length && *diagnostic.length == 1;
+        }
+    }
+    check(exactOpeningParenRange,
+          "parenthesized return mismatch points to the opening parenthesis with length one");
+}
+
 void returnAndOperators() {
     Fixture integerLimits("min: integer = -9223372036854775808; tooLarge: integer = 9223372036854775808; main: function integer() = { return min; }");
     check(integerLimits.errors() == 1 && integerLimits.contains("outside the signed 64-bit range"),
@@ -311,7 +368,7 @@ void returnAndOperators() {
 int main() {
     try {
         typeModel(); validPrograms(); invalidPrograms(); arraysAndFunctions(); literalAndOperatorMatrix();
-        errorTypePropagation(); unknownSymbolDoesNotCascade(); phaseTwoRegressionCases(); returnAndOperators();
+        errorTypePropagation(); unknownSymbolDoesNotCascade(); phaseTwoRegressionCases(); guaranteedReturnAndConstantArrayExpressions(); parenthesizedReturnDiagnosticRange(); returnAndOperators();
         std::cout << checks << " type checks passed\n";
         return 0;
     } catch (const std::exception& error) {
