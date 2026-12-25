@@ -115,10 +115,10 @@ NodePtr Parser::postfix() {
             if (peek().lexeme != ")") {
                 do { attach(*parent, expression()); } while (match(","));
             }
-            expect(")");
+            finish(*parent, expect(")"));
         } else {
             attach(*parent, expression());
-            expect("]");
+            finish(*parent, expect("]"));
         }
         node = std::move(parent);
     }
@@ -145,7 +145,7 @@ NodePtr Parser::primary() {
     if (match("(")) {
         auto node = std::make_unique<Node>("GroupExpr", token);
         attach(*node, expression());
-        expect(")");
+        finish(*node, expect(")"));
         return node;
     }
     fail("expected an expression");

@@ -78,3 +78,8 @@ add_test(NAME diagnostic_tests COMMAND diagnostic_tests)
 add_executable(hover_tests tests/hover_tests.cpp)
 target_link_libraries(hover_tests PRIVATE bminor_core)
 add_test(NAME hover_tests COMMAND hover_tests)
+
+# Function argument completion tests
+add_executable(argument_tests tests/argument_tests.cpp)
+target_link_libraries(argument_tests PRIVATE bminor_core)
+add_test(NAME argument_tests COMMAND argument_tests)
