@@ -14,12 +14,36 @@ struct Bracket {
     char open;
     std::string callee; // empty unless this '(' starts a call
     std::size_t argument = 0;
+    bool forHeader = false; // the only parentheses that may contain ';'
 };
+
+// The function name in front of a '(': either 'f(' or '(f)('.
+std::string calleeName(const std::vector<const Token*>& before) {
+    std::size_t i = before.size();
+    std::size_t closed = 0;
+    while (i > 0 && before[i - 1]->lexeme == ")") {
+        --i;
+        ++closed;
+    }
+    if (i == 0 || before[i - 1]->kind != TokenKind::Identifier) return "";
+
+    const std::string name = before[--i]->lexeme;
+    if (closed == 0) return name;
+
+    for (; closed > 0; --closed) {
+        if (i == 0 || before[i - 1]->lexeme != "(") return "";
+        --i;
+    }
+    // In 'g(f)(' the parentheses belong to the call of g.
+    if (i > 0 && (before[i - 1]->kind == TokenKind::Identifier ||
+                  before[i - 1]->lexeme == ")")) return "";
+    return name;
+}
 
 // The innermost call that contains the cursor, or nullptr.
 const Bracket* enclosingCall(const Analysis& analysis, std::size_t cursor,
                              std::vector<Bracket>& stack) {
-    const Token* previous = nullptr;
+    std::vector<const Token*> before;
 
     for (const auto& token : analysis.tokens()) {
         if (token.location.offset >= cursor) break;
@@ -29,10 +53,16 @@ const Bracket* enclosingCall(const Analysis& analysis, std::size_t cursor,
 
         const std::string& text = token.lexeme;
 
+        // These keywords start a statement, so earlier brackets are stale.
+        if (text == "print" || text == "return" || text == "if" ||
+            text == "for") {
+            stack.clear();
+        }
+
         if (text == "(") {
-            const bool call =
-                previous && previous->kind == TokenKind::Identifier;
-            stack.push_back({'(', call ? previous->lexeme : ""});
+            const bool forHeader =
+                !before.empty() && before.back()->lexeme == "for";
+            stack.push_back({'(', calleeName(before), 0, forHeader});
         } else if (text == "[") {
             stack.push_back({'[', ""});
         } else if ((text == ")" || text == "]") && !stack.empty()) {
@@ -41,12 +71,12 @@ const Bracket* enclosingCall(const Analysis& analysis, std::size_t cursor,
             ++stack.back().argument;
         } else if (text == "{" || text == "}" ||
                    (text == ";" && !stack.empty() &&
-                    !stack.back().callee.empty())) {
+                    !stack.back().forHeader)) {
             // An unfinished call cannot continue past a statement.
             stack.clear();
         }
 
-        previous = &token;
+        before.push_back(&token);
     }
 
     // Grouping parentheses are transparent; an index is not an argument.
@@ -121,6 +151,28 @@ std::vector<std::string> typeCandidates(const Analysis& analysis,
     return types;
 }
 
+// True when the cursor is inside a comment or a string/char literal.
+bool insideCommentOrLiteral(const Analysis& analysis, std::size_t cursor) {
+    for (const auto& token : analysis.tokens()) {
+        const std::size_t start = token.location.offset;
+        const std::size_t end = start + token.lexeme.size();
+        if (cursor <= start || cursor > end) continue;
+
+        const std::string& text = token.lexeme;
+        const bool lineComment = text.rfind("//", 0) == 0;
+        const bool blockComment = text.rfind("/*", 0) == 0;
+        const bool quoted = text[0] == '"' || text[0] == '\'';
+        if (!lineComment && !blockComment && !quoted) return false;
+
+        // At the very end we are still inside only if it was never closed.
+        if (cursor < end || lineComment) return true;
+        if (blockComment) return token.kind == TokenKind::Invalid;
+        return token.kind == TokenKind::Invalid &&
+               (text.size() < 2 || text.back() != text[0]);
+    }
+    return false;
+}
+
 } // namespace
 
 std::optional<CompletionContextInfo> completionContextAt(
@@ -129,7 +181,8 @@ std::optional<CompletionContextInfo> completionContextAt(
 ) {
     const auto& source = analysis.source();
 
-    if (position.offset > source.size()) {
+        if (position.offset > source.size() ||
+        insideCommentOrLiteral(analysis, position.offset)) {
         return std::nullopt;
     }
 

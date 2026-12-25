@@ -19,7 +19,11 @@ int main() {
         const auto items =
             completeAt(analysis, Location{"a.bminor", cursor, 1, 1});
 
-        if (items.size() == 1 && items[0].label == wanted) return true;
+                // An empty 'wanted' means no suggestions at all.
+        if (wanted.empty() ? items.empty()
+                           : items.size() == 1 && items[0].label == wanted) {
+            return true;
+        }
         std::cerr << "wrong suggestions for: " << body << '\n';
         return false;
     };
@@ -36,6 +40,21 @@ int main() {
 
     // Parameters may have a function type.
     ok = check("g: function void(cb: fun|", "function") && ok;
+
+        // A parenthesized callee is still a call.
+    ok = check("(f)(|);\n}", "alpha") && ok;
+    ok = check("((f))(alpha, |);\n}", "beta") && ok;
+
+    // An unfinished call ends with its statement.
+    ok = check("f((alpha;\nprint bet|\n}", "beta") && ok;
+    ok = check("f(alpha\nprint bet|\n}", "beta") && ok;
+
+    // No suggestions inside comments or literals.
+    ok = check("// alp|\n}", "") && ok;
+    ok = check("/* alp| */\n}", "") && ok;
+    ok = check("print \"alp|\";\n}", "") && ok;
+    ok = check("print \"alp|", "") && ok;
+    ok = check("/* x */alp|\n}", "alpha") && ok;
 
     return ok ? 0 : 1;
 }
