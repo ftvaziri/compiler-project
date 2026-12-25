@@ -20,7 +20,8 @@ enum class SymbolKind { Variable, Function, Parameter };
 enum class Access { Read, Write, ReadWrite };
 struct SourceRange {
     Location begin;
-    Location end; // exclusive, except the global scope accepts EOF queries
+    Location end;
+    bool open_at_eof = false; // unmatched brace in an incomplete buffer
 };
 using RangeProvider = std::function<std::optional<SourceRange>(const Node&)>;
 struct Reference {
@@ -86,7 +87,8 @@ private:
     struct Flow {
         std::set<SymbolId> initialized;
         bool reachable = true;
-        bool incomplete = false;
+        // No known uninitialized path, but missing syntax may hide writes.
+        std::set<SymbolId> uncertain;
     };
     std::deque<Symbol> symbols_;
     std::deque<Scope> scopes_;
@@ -94,14 +96,18 @@ private:
     std::unordered_map<const Node*, SymbolId> bindings_;
     std::unordered_map<const Node*, ScopeId> node_scopes_;
     std::set<ScopeId> incomplete_scopes_;
+    std::set<SymbolId> uncertain_reads_;
     RangeProvider ranges_;
     bool position_queries_complete_ = true;
     ScopeId makeScope(const Node& owner, std::optional<ScopeId> parent);
     std::optional<SymbolId> lookup(ScopeId scope, const std::string& name, const Location& at) const;
     std::optional<SymbolId> declare(const Node& node, ScopeId scope, SymbolKind kind);
     void message(const Node& node, Severity severity, const std::string& text);
+    void parameters(const Node& type, ScopeId scope, Flow& flow);
     void function(const Node& node, ScopeId enclosing, const Flow& globals);
+    void controlledStatement(const Node& node, ScopeId scope, Flow& flow);
     void statement(const Node& node, ScopeId scope, Flow& flow, bool reuse_block = false);
+    bool condition(const Node& node, ScopeId scope, Flow& yes, Flow& no);
     bool expression(const Node& node, ScopeId scope, Flow& flow, Access access = Access::Read);
     bool target(const Node& node, ScopeId scope, Flow& flow, Access access);
     void initializeTarget(const Node& node, Flow& flow);
@@ -114,7 +120,7 @@ private:
 std::optional<Location> positionInSource(const std::string& source, const std::string& file,
                                          std::size_t line, std::size_t column);
 
-// Optional phase-one adapter, not a parser repair: only matched block braces
+// Optional phase-one adapter, not a parser repair: only block braces
 // belonging to surviving AST nodes are indexed. Missing ranges stay unknown.
 std::unordered_map<const Node*, SourceRange> rangesFromTokens(
     const Node& root, const std::vector<Token>& tokens);

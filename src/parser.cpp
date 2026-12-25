@@ -72,7 +72,11 @@ Token Parser::expect(const std::string& text) {
 
 void Parser::fail(const std::string& message) {
     Diagnostic diagnostic{peek().location, "parser", message};
-    if (peek().kind != TokenKind::End) diagnostic.length = peek().lexeme.size();
+    diagnostic.has_location = !peek().location.file.empty() &&
+                              peek().location.line > 0 && peek().location.column > 0;
+    // EOF is a valid zero-width insertion point, not an unknown source range.
+    if (diagnostic.has_location)
+        diagnostic.length = peek().kind == TokenKind::End ? 0 : peek().lexeme.size();
     diagnostics.push_back(std::move(diagnostic));
     throw ParseError(message);
 }

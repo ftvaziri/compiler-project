@@ -199,6 +199,142 @@ void boundaryCases() {
     check(!d.has_location && !d.length, "unknown source metadata explicitly absent");
     check(unknown.result->symbolFor(identifier) == nullptr, "unresolved identifier has no false binding");
 }
+void editorBindings() {
+    const std::string source = "x: integer; f: function void() = { { x: integer = 1; print x; } print x; }";
+    Analysis analysis(source, "editor.bminor");
+    auto hover = [&](std::size_t offset) {
+        return hoverAt(analysis, Location{"editor.bminor", offset, 1, offset + 1});
+    };
+    auto inner = hover(source.find("print x") + 6);
+    auto outer = hover(source.rfind("print x") + 6);
+    check(inner && outer && inner->location.offset == source.rfind("x:") &&
+          outer->location.offset == 0, "hover uses the binding on each side of a block boundary");
+
+    const std::string partial = "f: function void() = { { resultHidden: integer; } result: integer; res";
+    Analysis incomplete(partial, "incomplete.bminor");
+    const auto items = completeAt(incomplete, incomplete.tokens().back().location);
+    check(items.size() == 1 && items.front().label == "result",
+          "completion at incomplete EOF excludes the sibling block");
+}
+void controlledDeclarations() {
+    Fixture branches(body("if(p) x: integer = 1; else x: integer = 2; print x;"));
+    check(branches.messages("Illegal duplicate") == 0 && branches.messages("Undefined symbol: x") == 1,
+          "declarations in separate arms cannot leak into their sibling or successor");
+    auto names = branches.named("x");
+    check(names.size() == 2 && names[0]->scope != names[1]->scope, "separate arm bindings");
+    auto after = branches.at("print x");
+    check(branches.visible(after) == std::vector<std::string>({"main", "p"}),
+          "no suggestions from completed arms");
+    check(branches.result->visibleSymbols(names[0]->scope, after).empty(),
+          "explicit query rejects an expired scope");
+    Fixture outer(body("x: integer = 1; if(p) x: integer = x; else print x; return x;"));
+    auto xs = outer.named("x");
+    check(xs.size() == 2 && xs[0]->references.size() == 2 && xs[1]->references.size() == 1 &&
+          outer.messages("Shadowing") == 1 && outer.messages("Use before") == 1,
+          "self initializer and outer reads use distinct bindings");
+    Fixture loop(body("for(;p;) local: integer; print local;"));
+    check(loop.messages("Undefined symbol: local") == 1, "loop declaration expires");
+    Fixture proto(body("if(p) helper: function void(); helper();"));
+    check(proto.messages("Undefined symbol: helper") == 1, "conditional prototype expires");
+}
+void partialPaths() {
+    Fixture branch(body("x: integer; if(p) { bad: integer = ; } print x;"), true);
+    check(!branch.parse_errors.empty() && branch.messages("Use before initialization: x") == 1,
+          "valid uninitialized path survives an incomplete sibling");
+    Fixture loop(body("x: integer; for(;p;) { bad: integer = ; } print x;"), true);
+    check(!loop.parse_errors.empty() && loop.messages("Use before initialization: x") == 1,
+          "zero iterations avoid damaged loop body");
+    Fixture unknown(body("x: integer; if(p) { bad: integer = ; } else x = 1; print x;"), true);
+    check(!unknown.parse_errors.empty() && unknown.messages("Use before") == 0,
+          "no warning when only damaged path might leave x unset");
+    Fixture reset(body("x: integer; bad: integer = ; x = 1; print x;"), true);
+    check(!reset.parse_errors.empty() && reset.messages("Use before") == 0,
+          "assignment recovers certainty");
+}
+void indexedConditions() {
+    Fixture always(body("a: array [1] boolean; x: integer; if(a[0] = true) x = 1; return x;"));
+    check(always.messages("Use before") == 0, "indexed assignment keeps a true condition");
+    Fixture never(body("a: array [1] boolean; x: integer; if(a[0] = false) print x; print x;"));
+    check(never.messages("Use before") == 1 &&
+          never.result->diagnostics().front().location.offset == never.source.rfind("x;"),
+          "only reachable read warns after a false indexed assignment");
+    Fixture paths(body("a: array [1] boolean; x: boolean; i: integer; "
+                       "if(a[i = 0] = p && (x = true)) print x; print i; print x;"));
+    check(paths.messages("Use before") == 1 &&
+          paths.result->diagnostics().front().location.offset == paths.source.rfind("x;"),
+          "index writes reach both paths while short-circuit writes stay conditional");
+    check(paths.named("i").front()->references.size() == 2 &&
+          paths.named("a").front()->references.size() == 1, "index and target visited once");
+    Fixture index(body("a: array [1] boolean; i: integer; if(a[i] = false) return 1;"));
+    check(index.messages("Use before initialization: i") == 1,
+          "index is evaluated even when assigned value is false");
+}
+void signatureAndFlowBoundaries() {
+    Fixture header("f: function void(cb: function void(arg: integer   ), y: integer)  ;");
+    check(header.visible(header.at("   )")) == std::vector<std::string>({"arg", "cb", "f"}),
+          "callback parameter visible through whitespace before its closing parenthesis");
+    check(header.visible(header.at(", y")) == std::vector<std::string>({"cb", "f"}),
+          "callback scope ends at its own closing parenthesis");
+    check(header.visible(header.at("  ;")) == std::vector<std::string>{"f"},
+          "prototype parameters expire before trailing whitespace");
+    Fixture nested("n: integer; f: function void(a: array [(n + 1)] integer /* ) */ );");
+    check(nested.visible(nested.at("/*")) == std::vector<std::string>({"a", "f", "n"}),
+          "grouping and comment text do not close a signature");
+    Fixture assigned(body("x: boolean; flag: boolean; if(flag = p && (x = true)) print x; print flag;"));
+    check(assigned.messages("Use before") == 0, "assignment condition retains RHS path facts");
+    auto flag = assigned.named("flag").front();
+    check(flag->references.size() == 2 && flag->references.front().access == Access::Write,
+          "condition target recorded once across both exits");
+    Fixture exits(body("x: integer; if(p) return 1; else { x = 1; return 2; }"));
+    check(!exits.named("x").front()->is_initialized, "two returns do not select an arbitrary exit");
+    Fixture diagnostic("f: function void() = {\n  tmp: integer;\n  print tmp;\n  tmp: integer;\n}");
+    const auto& messages = diagnostic.result->diagnostics();
+    check(messages.size() == 2 && messages[0].severity == Severity::Warning &&
+          messages[0].location.line == 3 && messages[0].location.column == 9 &&
+          messages[0].length == 3 && messages[1].severity == Severity::Error &&
+          messages[1].location.line == 4 && messages[1].location.column == 3 &&
+          messages[1].length == 3, "read and duplicate point at their exact identifier spans");
+}
+void resolutionRegressions() {
+    Fixture spaced("  g: integer; // end\n");
+    check(spaced.result->scopeAt(spaced.at("  ")) == ScopeId(0), "leading whitespace belongs to global scope");
+    check(spaced.visible(spaced.tokens.back().location) == std::vector<std::string>{"g"},
+          "global names visible after trailing trivia");
+    Fixture open("f: function void(p: integer) = { { x: integer; pri", true);
+    check(!open.parse_errors.empty() && open.visible(open.tokens.back().location) ==
+          std::vector<std::string>({"f", "p", "x"}), "EOF stays inside unclosed nested blocks");
+    Fixture closed("f: function void() = { x: integer; }");
+    check(closed.visible(closed.tokens.back().location) == std::vector<std::string>{"f"},
+          "closed function does not leak locals at EOF");
+
+    Fixture recovered(body("broken: integer = ; x: integer; print x; y: integer;"), true);
+    check(!recovered.parse_errors.empty() && recovered.result->hasIncompleteScopes(),
+          "parser recovery reaches resolver");
+    check(recovered.messages("Use before initialization: x") == 1 &&
+          recovered.messages("Unused variable: y") == 1, "error cannot affect later declarations");
+    Fixture other("bad: integer = ; f: function void() = { z: integer; print z; }", true);
+    check(!other.parse_errors.empty() && other.messages("Use before initialization: z") == 1,
+          "global error does not disable function analysis");
+    Fixture callback("apply: function void(cb: function integer(n: integer, n: integer)) = { print n; }");
+    check(callback.messages("Illegal duplicate declaration: n") == 1 &&
+          callback.messages("Undefined symbol: n") == 1, "callback parameters have their own scope");
+    Fixture bound("size: integer; f: function void(cb: function void(a: array [size] integer));");
+    check(bound.named("size").front()->references.size() == 1, "nested parameter bound is resolved");
+
+    Fixture constant(body("x: integer; if(true) x = 1; print x;"));
+    check(constant.messages("Use before") == 0, "true branch executes");
+    Fixture skipped(body("x: boolean; false && x; true || x; for(;false;) print x;"));
+    check(skipped.messages("Use before") == 0 && skipped.named("x").front()->references.size() == 3,
+          "unreachable reads still bind without flow warnings");
+    Fixture branches(body("x: boolean; if(p && (x = true)) print x; print x;"));
+    check(branches.messages("Use before") == 1 &&
+          branches.result->diagnostics().front().location.offset == branches.source.rfind("x;"),
+          "conditional write is definite only inside the true branch");
+    Fixture negated(body("x: boolean; if(!(p || (x = false))) print x;"));
+    check(negated.messages("Use before") == 0, "negated disjunction tracks the false exit");
+    Fixture forever(body("x: integer; for(;;) {} print x;"));
+    check(forever.messages("Use before") == 0, "no fallthrough after unconditional loop");
+}
 void errorsAndStability() {
     Fixture recovered(body("x: integer = ; y: integer = 2; print y; return 0;"), true);
     check(!recovered.parse_errors.empty() && recovered.named("y").size() == 1, "pipeline continues after parser Error node");
@@ -224,6 +360,23 @@ void errorsAndStability() {
         partialIdentifier.messages("Undefined") == 1,
         "partial identifier remains in AST for semantic analysis"
     );
+    // A missing header must not discard a surviving function body.
+    Fixture missingType("f: function void() = { x: integer; print x; }");
+    missingType.tree->children.front()->children[0].reset();
+    missingType.analyze();
+    check(missingType.result->hasIncompleteScopes() && missingType.named("x").size() == 1 &&
+          missingType.messages("Use before initialization: x") == 1,
+          "body survives missing function type in a partial AST");
+    // Simulate recovery inside a parameter list independently of the parser.
+    Fixture header("f: function integer(bad: integer, good: integer) = { return good; }");
+    auto& params = header.tree->children[0]->children[0]->children;
+    params[1] = std::make_unique<Node>("Error", params[1]->token);
+    header.analyze();
+    check(header.result->hasIncompleteScopes() && header.named("bad").empty() &&
+          header.result->symbolFor(*params[1]) == nullptr, "error token is not a parameter");
+    check(header.named("good").front()->references.size() == 1 &&
+          header.named("f").front()->signatures.front().signature.parameters.size() == 2,
+          "later parameter still resolves without shifting signature slots");
     // Explicit partial-AST fixture, distinct from the preceding pipeline test.
     Fixture partial(body("x: integer; print x;"));
     auto& block = *partial.tree->children[0]->children[1];
@@ -605,7 +758,7 @@ void errorsAndStability() {
 
 int main() {
     try {
-        scopesAndBindings(); functionsAndOrder(); initialization(); visibilityAndMetadata(); boundaryCases(); errorsAndStability(); hoverQueries(); completionContextTests();
+        scopesAndBindings(); functionsAndOrder(); initialization(); visibilityAndMetadata(); boundaryCases(); editorBindings(); controlledDeclarations(); partialPaths(); indexedConditions(); signatureAndFlowBoundaries(); resolutionRegressions(); errorsAndStability(); hoverQueries(); completionContextTests();
         std::cout << checks << " resolver checks passed\n";
         return 0;
     } catch (const std::exception& e) { std::cerr << "FAIL: " << e.what() << '\n'; return 1; }

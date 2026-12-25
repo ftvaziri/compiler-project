@@ -18,6 +18,7 @@ private:
     Resolver& resolver_;
     std::unordered_map<SymbolId, TypePtr> symbol_types_;
     std::unordered_map<const Node*, TypePtr> node_types_;
+    std::unordered_map<const Node*, TypePtr> declaration_types_;
     std::vector<Diagnostic> diagnostics_;
     TypePtr current_return_type_;
 
@@ -27,6 +28,7 @@ private:
     void statement(const Node& node);
     void declaration(const Node& node);
     void function(const Node& node);
+    bool guaranteesReturn(const Node& node) const;
     void report(const Node& node, Severity severity, const std::string& message);
     TypePtr remember(const Node& node, TypePtr type);
     bool require(const Node& node, const TypePtr& actual, const TypePtr& expected,

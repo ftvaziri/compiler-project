@@ -1,5 +1,6 @@
 #include "diagnostic_engine.hpp"
 #include <ostream>
+#include <algorithm>
 
 namespace {
 const char* severityName(Severity severity) {
@@ -32,9 +33,24 @@ void jsonString(std::ostream& out, const std::string& value) {
 }
 }
 
-void DiagnosticEngine::add(const Diagnostic& diagnostic) { diagnostics_.push_back(diagnostic); }
+namespace {
+bool sameDiagnostic(const Diagnostic& a, const Diagnostic& b) {
+    return a.severity == b.severity && a.stage == b.stage && a.message == b.message &&
+           a.has_location == b.has_location &&
+           (!a.has_location || (a.location.file == b.location.file &&
+             a.location.offset == b.location.offset && a.location.line == b.location.line &&
+             a.location.column == b.location.column)) &&
+           a.length == b.length;
+}
+}
+
+void DiagnosticEngine::add(const Diagnostic& diagnostic) {
+    const auto duplicate = std::find_if(diagnostics_.begin(), diagnostics_.end(),
+        [&](const Diagnostic& existing) { return sameDiagnostic(existing, diagnostic); });
+    if (duplicate == diagnostics_.end()) diagnostics_.push_back(diagnostic);
+}
 void DiagnosticEngine::append(const std::vector<Diagnostic>& diagnostics) {
-    diagnostics_.insert(diagnostics_.end(), diagnostics.begin(), diagnostics.end());
+    for (const auto& diagnostic : diagnostics) add(diagnostic);
 }
 bool DiagnosticEngine::hasErrors() const {
     for (const auto& diagnostic : diagnostics_)

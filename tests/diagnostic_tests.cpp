@@ -33,6 +33,26 @@ int main() {
         if (text.str().find("warning [semantic]") == std::string::npos ||
             text.str().find("error [type]") == std::string::npos)
             throw std::runtime_error("text output omitted severity or stage");
+        // Repeated reports from multiple analysis passes are collapsed.
+        DiagnosticEngine deduplicated;
+        deduplicated.add(error);
+        deduplicated.add(error);
+        deduplicated.append({error, error});
+        if (deduplicated.diagnostics().size() != 1)
+            throw std::runtime_error("duplicate diagnostics were not suppressed");
+
+        // EOF is a known zero-width source position.
+        Lexer eofLexer("main: function void() = {", "eof.bminor");
+        Parser eofParser(eofLexer.scan());
+        eofParser.parse();
+        bool sawZeroWidthEof = false;
+        for (const auto& item : eofParser.errors()) {
+            if (item.location.file == "eof.bminor" && item.length && *item.length == 0)
+                sawZeroWidthEof = true;
+        }
+        if (!sawZeroWidthEof)
+            throw std::runtime_error("EOF parser diagnostic must carry a zero-width length");
+
         // End-to-end aggregation: phase-one lexical/syntax diagnostics and
         // semantic type diagnostics must share the same report stream.
         const std::string source = R"(

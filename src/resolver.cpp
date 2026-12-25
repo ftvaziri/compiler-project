@@ -12,16 +12,18 @@ bool array(const Symbol& s) { return s.type.syntax && s.type.syntax->token.lexem
 Signature signature(const Node& n) {
     Signature result;
     const Node* type = child(n, 0);
-    if (!type) return result;
+    if (!type || type->kind != "Type") return result;
     result.result.syntax = child(*type, 0);
     for (std::size_t i = 1; i < type->children.size(); ++i) {
-        if (const Node* param = child(*type, i)) result.parameters.push_back({child(*param, 0), {}});
+        const Node* param = child(*type, i);
+        const Node* syntax = param && param->kind == "ParamDecl" ? child(*param, 0) : nullptr;
+        result.parameters.push_back({syntax, {}});
     }
     return result;
 }
 bool contains(const SourceRange& r, const Location& p, bool eof) {
     return r.begin.file == p.file && r.end.file == p.file &&
-        r.begin.offset <= p.offset && (p.offset < r.end.offset || (eof && p.offset == r.end.offset));
+        r.begin.offset <= p.offset && (p.offset < r.end.offset || ((eof || r.open_at_eof) && p.offset == r.end.offset));
 }
 }
 
@@ -29,6 +31,9 @@ ScopeId Resolver::makeScope(const Node& owner, std::optional<ScopeId> parent) {
     ScopeId id = scopes_.size();
 
     SourceRange range{owner.location, owner.end};
+    if (ranges_) {
+        if (auto supplied = ranges_(owner)) range = *supplied;
+    }
 
     if (range.begin.file.empty() ||
         range.begin.file != range.end.file ||
@@ -119,18 +124,19 @@ Resolver::Resolver(const Node& root, RangeProvider ranges) : ranges_(std::move(r
         else statement(*n, 0, globals);
     }
 
-    for (auto scope : incomplete_scopes_) {
-        for (auto parent = scopes_[scope].parent; parent; parent = scopes_[*parent].parent)
-            incomplete_scopes_.insert(*parent);
-    }
     for (const auto& s : symbols_) if (s.kind == SymbolKind::Variable && !s.is_used &&
-        !incomplete_scopes_.count(s.scope))
+        !uncertain_reads_.count(s.id))
         message(*s.declarations.front(), Severity::Info, "Unused variable: " + s.name);
 }
 
 void Resolver::typeExpressions(const Node& n, ScopeId scope, Flow& flow) {
     node_scopes_[&n] = scope;
-    if (n.kind == "Type" && n.token.lexeme == "array") {
+    if (n.kind == "Error") {
+        incomplete_scopes_.insert(scope);
+    } else if (n.kind == "Type" && n.token.lexeme == "function") {
+        Flow signatureFlow = flow;
+        parameters(n, makeScope(n, scope), signatureFlow);
+    } else if (n.kind == "Type" && n.token.lexeme == "array") {
         if (auto size = child(n, 0)) expression(*size, scope, flow);
         if (auto element = child(n, 1)) typeExpressions(*element, scope, flow);
     }
@@ -154,26 +160,54 @@ void Resolver::variable(const Node& n, ScopeId scope, Flow& flow, bool collected
 void Resolver::function(const Node& n, ScopeId enclosing, const Flow& globals) {
     node_scopes_[&n] = enclosing;
     const Node* type = child(n, 0);
-    if (!type) return;
     const Node* body = child(n, 1);
-
+    if (!type && !body) {
+        incomplete_scopes_.insert(enclosing);
+        return;
+    }
     ScopeId scope = makeScope(body ? n : *type, enclosing);
     node_scopes_[&n] = enclosing;
     Flow flow = globals;
-    node_scopes_[type] = scope;
-    if (auto result = child(*type, 0)) typeExpressions(*result, scope, flow);
-    for (std::size_t i = 1; i < type->children.size(); ++i) if (auto param = child(*type, i)) {
+    if (type && type->kind == "Type") {
+        parameters(*type, scope, flow);
+    } else {
+        if (type) node_scopes_[type] = scope;
+        incomplete_scopes_.insert(scope);
+    }
+    if (body) statement(*body, scope, flow, true);
+}
+
+void Resolver::parameters(const Node& type, ScopeId scope, Flow& flow) {
+    node_scopes_[&type] = scope;
+    if (auto result = child(type, 0)) typeExpressions(*result, scope, flow);
+    for (std::size_t i = 1; i < type.children.size(); ++i) {
+        auto param = child(type, i);
+        if (!param || param->kind != "ParamDecl") {
+            if (param) node_scopes_[param] = scope;
+            incomplete_scopes_.insert(scope);
+            continue;
+        }
         auto id = declare(*param, scope, SymbolKind::Parameter);
         if (id) { flow.initialized.insert(*id); symbols_[*id].is_initialized = true; }
         if (auto t = child(*param, 0)) typeExpressions(*t, scope, flow);
     }
-    if (body) statement(*body, scope, flow, true);
 }
 
 bool Resolver::expression(const Node& n, ScopeId scope, Flow& flow, Access access) {
     node_scopes_[&n] = scope;
     if (n.kind == "Error") {
-        flow.incomplete = true;
+        // Lost syntax can only refer to names already in scope at this point.
+        // Local declarations are inserted in traversal order. An Error node
+        // may carry a recovery token that predates the missing statement.
+        std::set<std::string> seen;
+        for (auto current = std::optional<ScopeId>(scope); current; current = scopes_[*current].parent) {
+            for (const auto& [name, id] : scopes_[*current].names) {
+                if (*current == 0 && symbols_[id].visible_from > n.token.location.offset) continue;
+                if (!seen.insert(name).second) continue;
+                uncertain_reads_.insert(id);
+                if (flow.reachable && !flow.initialized.count(id)) flow.uncertain.insert(id);
+            }
+        }
         incomplete_scopes_.insert(scope);
         return false;
     }
@@ -185,7 +219,7 @@ bool Resolver::expression(const Node& n, ScopeId scope, Flow& flow, Access acces
         s.references.push_back({&n, n.token.location, n.token.lexeme.size(), access});
         if (access != Access::Write) {
             s.is_used = true;
-            if (s.kind != SymbolKind::Function && flow.reachable && !flow.incomplete && !flow.initialized.count(*id))
+            if (s.kind != SymbolKind::Function && flow.reachable && !flow.uncertain.count(*id) && !flow.initialized.count(*id))
                 message(n, Severity::Warning, "Use before initialization: " + s.name + " may be read before assignment");
         }
         return true;
@@ -204,12 +238,10 @@ bool Resolver::expression(const Node& n, ScopeId scope, Flow& flow, Access acces
         return ok;
     }
     if (n.kind == "BinaryExpr" && (n.token.lexeme == "&&" || n.token.lexeme == "||")) {
-        auto left = child(n, 0); auto right = child(n, 1);
-        bool ok = left && expression(*left, scope, flow);
-        Flow skipped = flow, evaluated = flow;
-        bool rhs = right && expression(*right, scope, evaluated);
-        flow = merge(skipped, evaluated); // RHS is not guaranteed to execute
-        return ok && rhs;
+        Flow yes = flow, no = flow;
+        bool valid = condition(n, scope, yes, no);
+        flow = merge(yes, no);
+        return valid;
     }
     bool ok = true;
     for (const auto& c : n.children) if (c) {
@@ -217,6 +249,66 @@ bool Resolver::expression(const Node& n, ScopeId scope, Flow& flow, Access acces
         ok = valid && ok;
     }
     return ok;
+}
+
+// Keep true and false exits separate until the enclosing statement joins them.
+// Still visit unreachable operands to bind names and record their references.
+bool Resolver::condition(const Node& n, ScopeId scope, Flow& yes, Flow& no) {
+    node_scopes_[&n] = scope;
+    const auto* left = child(n, 0);
+    if (left && n.kind == "GroupExpr") return condition(*left, scope, yes, no);
+    if (left && n.kind == "UnaryExpr" && n.token.lexeme == "!")
+        return condition(*left, scope, no, yes);
+    // An assignment has its RHS truth value. Visit the target just
+    // once, but carry the write into each reachable exit.
+    if (n.kind == "BinaryExpr" && n.token.lexeme == "=" && left && child(n, 1)) {
+        const Node* name = left;
+        while (name && name->kind == "GroupExpr") name = child(*name, 0);
+        if (name && name->kind == "IndexExpr") {
+            bool valid = condition(*child(n, 1), scope, yes, no);
+            // The index runs after either RHS outcome. Carry its definite
+            // writes to both exits without losing facts specific to one exit.
+            Flow index = merge(yes, no);
+            bool bound = target(*left, scope, index, Access::Write);
+            for (Flow* exit : {&yes, &no}) {
+                if (!exit->reachable) continue;
+                exit->initialized.insert(index.initialized.begin(), index.initialized.end());
+                for (auto id : index.uncertain)
+                    if (!exit->initialized.count(id)) exit->uncertain.insert(id);
+                for (auto id : index.initialized) exit->uncertain.erase(id);
+            }
+            return valid && bound;
+        }
+        if (name && name->kind == "Identifier") {
+            bool valid = condition(*child(n, 1), scope, yes, no);
+            bool bound = target(*left, scope, yes, Access::Write);
+            if (valid && bound) {
+                if (yes.reachable) initializeTarget(*name, yes);
+                if (no.reachable) initializeTarget(*name, no);
+            }
+            return valid && bound;
+        }
+    }
+    if (n.kind == "BinaryExpr" && (n.token.lexeme == "&&" || n.token.lexeme == "||")) {
+        const auto* right = child(n, 1);
+        bool valid = left && condition(*left, scope, yes, no);
+        if (!right) return false;
+        if (n.token.lexeme == "&&") {
+            Flow rhsFalse = yes;
+            bool rhs = condition(*right, scope, yes, rhsFalse);
+            no = merge(no, rhsFalse);
+            return valid && rhs;
+        }
+        Flow rhsTrue = no;
+        bool rhs = condition(*right, scope, rhsTrue, no);
+        yes = merge(yes, rhsTrue);
+        return valid && rhs;
+    }
+    bool valid = expression(n, scope, yes);
+    no = yes;
+    if (n.kind == "Literal" && n.token.lexeme == "true") no.reachable = false;
+    if (n.kind == "Literal" && n.token.lexeme == "false") yes.reachable = false;
+    return valid;
 }
 
 bool Resolver::target(const Node& n, ScopeId scope, Flow& flow, Access access) {
@@ -240,18 +332,33 @@ void Resolver::initializeTarget(const Node& n, Flow& flow) {
     if (n.kind != "Identifier") return;
     auto found = bindings_.find(&n);
     if (found == bindings_.end() || symbols_[found->second].kind == SymbolKind::Function) return;
+    flow.uncertain.erase(found->second);
     flow.initialized.insert(found->second);
     symbols_[found->second].is_initialized = true;
 }
 
 Resolver::Flow Resolver::merge(const Flow& a, const Flow& b) {
-    if (!a.reachable) return b;
-    if (!b.reachable) return a;
+    if (a.reachable != b.reachable) return a.reachable ? a : b;
+    // Even when neither branch continues, keep the summary symmetric.
     Flow result;
-    result.incomplete = a.incomplete || b.incomplete;
+    result.reachable = a.reachable;
+    // A known uninitialized path is sufficient for a warning even if the
+    // other path lost syntax. Only suppress a read when all paths are
+    // either initialized or uncertain and at least one is uncertain.
+    for (auto id : a.uncertain)
+        if (b.initialized.count(id) || b.uncertain.count(id)) result.uncertain.insert(id);
+    for (auto id : b.uncertain)
+        if (a.initialized.count(id)) result.uncertain.insert(id);
     std::set_intersection(a.initialized.begin(), a.initialized.end(), b.initialized.begin(), b.initialized.end(),
                           std::inserter(result.initialized, result.initialized.end()));
     return result;
+}
+
+void Resolver::controlledStatement(const Node& n, ScopeId scope, Flow& flow) {
+    // The grammar accepts a declaration as the entire body without braces.
+    // Its lifetime is that single statement, just as in a one-item block.
+    if (n.kind == "VarDecl" || n.kind == "FuncDecl") scope = makeScope(n, scope);
+    statement(n, scope, flow);
 }
 
 void Resolver::statement(const Node& n, ScopeId scope, Flow& flow, bool reuse_block) {
@@ -271,21 +378,26 @@ void Resolver::statement(const Node& n, ScopeId scope, Flow& flow, bool reuse_bl
         return;
     }
     if (n.kind == "IfStmt") {
-        if (auto cond = child(n, 0)) expression(*cond, scope, flow);
         Flow yes = flow, no = flow;
-        if (auto body = child(n, 1)) statement(*body, scope, yes);
-        if (auto body = child(n, 2)) statement(*body, scope, no);
+        if (auto cond = child(n, 0)) condition(*cond, scope, yes, no);
+        if (auto body = child(n, 1)) controlledStatement(*body, scope, yes);
+        if (auto body = child(n, 2)) controlledStatement(*body, scope, no);
         flow = merge(yes, no);
         return;
     }
     if (n.kind == "ForStmt") {
         if (auto init = child(n, 0)) expression(*init, scope, flow);
-        if (auto cond = child(n, 1)) expression(*cond, scope, flow);
         Flow iteration = flow;
-        if (auto body = child(n, 3)) statement(*body, scope, iteration);
+        if (auto cond = child(n, 1)) {
+            if (cond->kind == "Omitted") {
+                node_scopes_[cond] = scope;
+                flow.reachable = false; // no break statement in this grammar
+            } else condition(*cond, scope, iteration, flow);
+        }
+        if (auto body = child(n, 3)) controlledStatement(*body, scope, iteration);
         if (auto update = child(n, 2)) expression(*update, scope, iteration);
-        flow.incomplete = flow.incomplete || iteration.incomplete;
-        return; 
+        // The condition's false exit may skip the entire body, including errors.
+        return;
     }
     expression(n, scope, flow);
     if (n.kind == "ReturnStmt") flow.reachable = false;
@@ -330,6 +442,8 @@ std::vector<SymbolId> Resolver::visibleSymbols(const Location& at) const {
 std::vector<SymbolId> Resolver::visibleSymbols(ScopeId scope, const Location& at) const {
     std::map<std::string, SymbolId> visible;
     if (scope >= scopes_.size()) return {};
+    const auto& range = scopes_[scope].range;
+    if (position_queries_complete_ && range && !contains(*range, at, scope == 0)) return {};
     for (;;) {
         for (const auto& entry : scopes_[scope].names) {
             const auto& s = symbols_[entry.second];
@@ -365,8 +479,18 @@ std::unordered_map<const Node*, SourceRange> rangesFromTokens(const Node& root, 
     result[&root] = {tokens.front().location, tokens.back().location};
     std::map<std::size_t, SourceRange> blocks;
     std::vector<Location> open;
+    std::vector<Location> parentheses;
+    std::map<std::size_t, Location> closing;
     for (const auto& t : tokens) {
         if (t.kind != TokenKind::Delimiter) continue;
+        if (t.lexeme == "(") parentheses.push_back(t.location);
+        if (t.lexeme == ")" && !parentheses.empty()) {
+            Location end = t.location;
+            ++end.offset;
+            ++end.column;
+            closing.emplace(parentheses.back().offset, end);
+            parentheses.pop_back();
+        }
         if (t.lexeme == "{") open.push_back(t.location);
         else if (t.lexeme == "}" && !open.empty()) {
             Location end = t.location; ++end.offset; ++end.column;
@@ -374,6 +498,9 @@ std::unordered_map<const Node*, SourceRange> rangesFromTokens(const Node& root, 
             open.pop_back();
         }
     }
+    // Only unmatched blocks include the cursor at the very end of the buffer.
+    for (const auto& begin : open)
+        blocks.emplace(begin.offset, SourceRange{begin, tokens.back().location, true});
     std::vector<const Node*> pending{&root};
     while (!pending.empty()) {
         auto n = pending.back(); pending.pop_back();
@@ -384,16 +511,13 @@ std::unordered_map<const Node*, SourceRange> rangesFromTokens(const Node& root, 
         if (n->kind == "FuncDecl" && child(*n, 1)) {
             auto body = child(*n, 1);
             auto found = blocks.find(body->location.offset);
-            if (found != blocks.end()) result[n] = {n->location, found->second.end};
+            if (found != blocks.end()) result[n] = {n->location, found->second.end, found->second.open_at_eof};
         }
-        if (n->kind == "FuncDecl" && !child(*n, 1)) {
-
-            if (auto type = child(*n, 0)) {
-                auto end = std::find_if(tokens.begin(), tokens.end(), [&](const Token& t) {
-                    return t.location.offset >= n->location.offset && t.lexeme == ";" && t.kind == TokenKind::Delimiter;
-                });
-                if (end != tokens.end()) result[type] = {type->location, end->location};
-            }
+        // A callback signature ends at its own ')', even inside another type.
+        if (n->kind == "Type" && n->token.lexeme == "function") {
+            auto pair = closing.lower_bound(n->location.offset);
+            if (pair != closing.end() && pair->second.offset >= n->end.offset)
+                result[n] = {n->location, pair->second};
         }
         for (const auto& c : n->children) if (c) pending.push_back(c.get());
     }
