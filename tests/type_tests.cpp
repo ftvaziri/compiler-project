@@ -58,7 +58,13 @@ void typeModel() {
     check(sameType(i, Type::primitive(TypeKind::Integer)), "primitive equality");
     check(!sameType(i, b), "different primitives mismatch");
     check(!sameType(sized, unsized), "array sizes matter by default");
-    check(sameType(sized, unsized, true), "unsized parameter array is wildcard");
+    check(sameType(sized, unsized, true), "symmetric wildcard comparison remains available for signatures");
+    check(isAssignableType(sized, unsized), "a fixed-size actual array is assignable to an unsized expected parameter");
+    check(!isAssignableType(unsized, sized), "an unsized actual array is not assignable to a fixed-size expected array");
+    auto nestedSized = Type::array(sized, 2);
+    auto nestedUnsized = Type::array(unsized, 2);
+    check(isAssignableType(nestedSized, nestedUnsized), "directional array compatibility works for nested arrays");
+    check(!isAssignableType(nestedUnsized, nestedSized), "nested unsized arrays cannot satisfy fixed-size expectations");
     check(typeName(Type::function(b, {i, sized})) == "function boolean(integer, array[4] integer)", "function type rendering");
 }
 void validPrograms() {
@@ -121,6 +127,23 @@ void arraysAndFunctions() {
     check(arrays.contains("array initializer has 1 elements"), "array initializer length checked");
     check(arrays.contains("array index must be an integer"), "array index type checked");
     check(arrays.errors() == 2, "valid unsized array parameter and assignment accepted");
+
+    Fixture unknownToFixed(R"(
+        consumeFixed: function void(values: array [2] integer);
+        forward: function integer(values: array [] integer) = {
+            consumeFixed(values);
+            destination: array [2] integer = {1, 2};
+            destination = values;
+            return 0;
+        }
+        main: function integer() = { return 0; }
+    )");
+    check(unknownToFixed.contains("argument 1 type mismatch"),
+          "unsized actual array is rejected by a fixed-size function parameter");
+    check(unknownToFixed.contains("assignment type mismatch"),
+          "unsized actual array is rejected by a fixed-size assignment target");
+    check(unknownToFixed.errors() == 2,
+          "directional array checks report only the two incompatible uses");
 }
 
 
@@ -326,7 +349,37 @@ void guaranteedReturnAndConstantArrayExpressions() {
         main: function integer() = { return 0; }
     )");
     check(knownFalse.contains("may reach the end without returning"),
-          "parenthesized if(false) does not incorrectly guarantee a return");
+          "parenthesized if(false) without else does not guarantee a return");
+
+    Fixture falseElseAndLogicalConstants(R"(
+        falseElseReturn: function integer() = {
+            if (false) print 1;
+            else return 1;
+        }
+        negatedFalse: function integer() = {
+            if (!false) return 1;
+        }
+        groupedNegatedFalse: function integer() = {
+            if ((!((false)))) return 1;
+        }
+        combinedConstant: function integer() = {
+            if (false || (!false && true)) return 1;
+        }
+        booleanEquality: function integer() = {
+            if (true == !false) return 1;
+        }
+        falseElseFallsThrough: function integer() = {
+            if (false) return 1;
+            else print 2;
+        }
+        main: function integer() = { return 0; }
+    )");
+    int returnDiagnostics = 0;
+    for (const auto& diagnostic : falseElseAndLogicalConstants.checker->diagnostics())
+        if (diagnostic.message.find("may reach the end without returning") != std::string::npos)
+            ++returnDiagnostics;
+    check(returnDiagnostics == 1,
+          "false else selects its reachable branch and constant !, &&, || and boolean equality are folded");
 
     Fixture power(R"(
         values: array [1^64] integer = {7};
@@ -341,6 +394,22 @@ void guaranteedReturnAndConstantArrayExpressions() {
     )");
     check(overflow.contains("array size must be a positive integer constant"),
           "overflowing constant array-size expressions are rejected");
+
+    Fixture multiplicationFits(R"(
+        values: array [3037000499 * 3037000499] integer;
+        main: function integer() = { return 0; }
+    )");
+    check(multiplicationFits.errors() == 0,
+          "constant multiplication immediately below the signed 64-bit limit is accepted");
+
+    Fixture multiplicationOverflows(R"(
+        positive: array [3037000500 * 3037000500] integer;
+        negative: array [(-3037000500) * (-3037000500)] integer;
+        main: function integer() = { return 0; }
+    )");
+    check(multiplicationOverflows.errors() == 2 &&
+          multiplicationOverflows.contains("array size must be a positive integer constant"),
+          "positive and negative multiplication overflow are rejected without executing an overflowing multiply");
 }
 
 
