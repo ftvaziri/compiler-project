@@ -106,8 +106,6 @@ std::vector<std::string> typeCandidates(const Analysis& analysis,
         if (token.location.offset >= cursor) break;
         if (token.kind == TokenKind::Whitespace ||
             token.kind == TokenKind::Comment) continue;
-        if (token.lexeme == "(") ++parentheses;
-        else if (token.lexeme == ")") --parentheses;
         last = token.lexeme;
     }
 
@@ -118,8 +116,8 @@ std::vector<std::string> typeCandidates(const Analysis& analysis,
     }
 
     types.push_back("array");
-    // A parameter cannot have a function type here.
-    if (last == ":" && parentheses <= 0) types.push_back("function");
+    // Variables and parameters may both have a function type.
+    if (last == ":") types.push_back("function");
     return types;
 }
 

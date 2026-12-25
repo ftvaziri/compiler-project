@@ -34,5 +34,8 @@ int main() {
     ok = check("alp|", "alpha") && ok;
     ok = check("alp|\n", "alpha") && ok;
 
+    // Parameters may have a function type.
+    ok = check("g: function void(cb: fun|", "function") && ok;
+
     return ok ? 0 : 1;
 }
