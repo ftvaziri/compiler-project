@@ -10,6 +10,8 @@ struct HoverInfo {
     std::string kind;
     std::string file;
     Location location;
+    std::string type;
+    std::string signature;
 };
 
 std::optional<HoverInfo> hoverAt(

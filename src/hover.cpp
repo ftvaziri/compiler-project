@@ -15,6 +15,20 @@ const char* symbolKindName(semantics::SymbolKind kind) {
     return "unknown";
 }
 
+std::string signatureOf(const semantics::Symbol& symbol) {
+    const auto& type = symbol.type.resolved;
+    if (!type || type->kind != semantics::TypeKind::Function) {
+        return "";
+    }
+
+    std::string result = symbol.name + "(";
+    for (std::size_t i = 0; i < type->parameters.size(); ++i) {
+        if (i > 0) result += ", ";
+        result += semantics::typeName(type->parameters[i]);
+    }
+    return result + ") -> " + semantics::typeName(type->result);
+}
+
 std::optional<HoverInfo> findHover(
     const Node& node,
     const Analysis& analysis,
@@ -32,7 +46,9 @@ std::optional<HoverInfo> findHover(
                 symbol->name,
                 symbolKindName(symbol->kind),
                 symbol->definition_loc.file,
-                symbol->definition_loc
+                symbol->definition_loc,
+                semantics::typeName(symbol->type.resolved),
+                signatureOf(*symbol)
             };
         }
     }

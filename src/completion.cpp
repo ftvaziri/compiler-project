@@ -9,53 +9,118 @@ bool isIdentifierChar(char c) {
     return std::isalnum(static_cast<unsigned char>(c)) || c == '_';
 }
 
-semantics::TypePtr expectedArgumentType(
-    const Analysis& analysis,
-    const Node& node,
-    const Location& position,
-    std::size_t argumentIndex
-) {
-    semantics::TypePtr result;
+// One open '(' or '[' before the cursor.
+struct Bracket {
+    char open;
+    std::string callee; // empty unless this '(' starts a call
+    std::size_t argument = 0;
+};
 
-    if (node.kind == "CallExpr" &&
-        position.offset >= node.location.offset &&
-        position.offset <= node.end.offset &&
-        !node.children.empty() &&
-        node.children[0]) {
+// The innermost call that contains the cursor, or nullptr.
+const Bracket* enclosingCall(const Analysis& analysis, std::size_t cursor,
+                             std::vector<Bracket>& stack) {
+    const Token* previous = nullptr;
 
-        const auto* functionSymbol =
-            analysis.resolver().symbolFor(*node.children[0]);
+    for (const auto& token : analysis.tokens()) {
+        if (token.location.offset >= cursor) break;
+        if (token.kind == TokenKind::Whitespace ||
+            token.kind == TokenKind::Comment ||
+            token.kind == TokenKind::End) continue;
 
-        if (functionSymbol &&
-            functionSymbol->type.resolved &&
-            functionSymbol->type.resolved->kind ==
-                semantics::TypeKind::Function &&
-            argumentIndex <
-                functionSymbol->type.resolved->parameters.size()) {
+        const std::string& text = token.lexeme;
 
-            result =
-                functionSymbol->type.resolved->parameters[argumentIndex];
+        if (text == "(") {
+            const bool call =
+                previous && previous->kind == TokenKind::Identifier;
+            stack.push_back({'(', call ? previous->lexeme : ""});
+        } else if (text == "[") {
+            stack.push_back({'[', ""});
+        } else if ((text == ")" || text == "]") && !stack.empty()) {
+            stack.pop_back();
+        } else if (text == "," && !stack.empty()) {
+            ++stack.back().argument;
+        } else if (text == "{" || text == "}" ||
+                   (text == ";" && !stack.empty() &&
+                    !stack.back().callee.empty())) {
+            // An unfinished call cannot continue past a statement.
+            stack.clear();
         }
+
+        previous = &token;
     }
 
-    for (const auto& child : node.children) {
-        if (!child) {
-            continue;
-        }
+    // Grouping parentheses are transparent; an index is not an argument.
+    for (auto it = stack.rbegin(); it != stack.rend(); ++it) {
+        if (it->open == '[') return nullptr;
+        if (!it->callee.empty()) return &*it;
+    }
+    return nullptr;
+}
 
-        auto nested = expectedArgumentType(
-            analysis,
-            *child,
-            position,
-            argumentIndex
-        );
+semantics::TypePtr expectedArgumentType(const Analysis& analysis,
+                                        const Location& position,
+                                        std::size_t cursor) {
+    std::vector<Bracket> stack;
+    const Bracket* call = enclosingCall(analysis, cursor, stack);
+    if (!call) return nullptr;
 
-        if (nested) {
-            result = nested;
+    for (const auto id : analysis.resolver().visibleSymbols(position)) {
+        const auto& symbol = analysis.resolver().symbol(id);
+        const auto& type = symbol.type.resolved;
+
+        if (symbol.name == call->callee && type &&
+            type->kind == semantics::TypeKind::Function &&
+            call->argument < type->parameters.size()) {
+            return type->parameters[call->argument];
         }
     }
+    return nullptr;
+}
 
-    return result;
+// True when a type name must follow: after ':', 'function' or 'array [size]'.
+bool expectsType(const std::vector<const Token*>& before) {
+    if (before.empty()) return false;
+
+    const std::string& last = before.back()->lexeme;
+    if (last == ":" || last == "function") return true;
+    if (last != "]") return false;
+
+    // Find the matching '[' and check that it belongs to an array type.
+    std::size_t depth = 0;
+    for (std::size_t i = before.size(); i-- > 0;) {
+        if (before[i]->lexeme == "]") {
+            ++depth;
+        } else if (before[i]->lexeme == "[" && --depth == 0) {
+            return i > 0 && before[i - 1]->lexeme == "array";
+        }
+    }
+    return false;
+}
+
+std::vector<std::string> typeCandidates(const Analysis& analysis,
+                                        std::size_t cursor) {
+    std::string last;
+    int parentheses = 0;
+
+    for (const auto& token : analysis.tokens()) {
+        if (token.location.offset >= cursor) break;
+        if (token.kind == TokenKind::Whitespace ||
+            token.kind == TokenKind::Comment) continue;
+        if (token.lexeme == "(") ++parentheses;
+        else if (token.lexeme == ")") --parentheses;
+        last = token.lexeme;
+    }
+
+    std::vector<std::string> types{"integer", "boolean", "char", "string"};
+    if (last == "function") {
+        types.push_back("void");
+        return types;
+    }
+
+    types.push_back("array");
+    // A parameter cannot have a function type here.
+    if (last == ":" && parentheses <= 0) types.push_back("function");
+    return types;
 }
 
 } // namespace
@@ -85,11 +150,10 @@ std::optional<CompletionContextInfo> completionContextAt(
 
     const auto& tokens = analysis.tokens();
 
-    const Token* previous = nullptr;
-    std::vector<std::size_t> argumentCounts;
+    std::vector<const Token*> before;
 
     for (const auto& token : tokens) {
-        if (token.location.offset >= position.offset) {
+        if (token.location.offset >= prefixStart) {
             break;
         }
 
@@ -99,27 +163,17 @@ std::optional<CompletionContextInfo> completionContextAt(
             continue;
         }
 
-        if (token.lexeme == "(") {
-            argumentCounts.push_back(0);
-        }
-        else if (token.lexeme == ")") {
-            if (!argumentCounts.empty()) {
-                argumentCounts.pop_back();
-            }
-        }
-        else if (token.lexeme == "," &&
-                !argumentCounts.empty()) {
-            ++argumentCounts.back();
-        }
-
-        previous = &token;
+        before.push_back(&token);
         }
 
         CompletionContext context = CompletionContext::Unknown;
 
-        if (previous && previous->lexeme == ":") {
+        std::vector<Bracket> stack;
+        const Bracket* call = enclosingCall(analysis, prefixStart, stack);
+
+        if (expectsType(before)) {
             context = CompletionContext::ExpectedType;
-        } else if (!argumentCounts.empty()) {
+        } else if (call) {
             context = CompletionContext::FunctionArgument;
         } else {
             context = CompletionContext::ExpressionOrStatement;
@@ -130,7 +184,7 @@ std::optional<CompletionContextInfo> completionContextAt(
             prefix,
             prefixStart,
             !prefix.empty(),
-            argumentCounts.empty() ? 0 : argumentCounts.back()
+            call ? call->argument : 0
         };
 }
 
@@ -163,6 +217,18 @@ std::vector<CompletionItem> completeAt(
         return items;
     }
 
+        // A type position offers type names only, never symbols.
+    if (context->kind == CompletionContext::ExpectedType) {
+        for (const auto& type :
+             typeCandidates(analysis, context->replacementStart)) {
+            if (type.compare(0, context->prefix.size(), context->prefix) == 0) {
+                items.push_back({type, "type", "", context->replacementStart});
+            }
+        }
+
+        return items;
+    }
+
     const auto visible =
         analysis.resolver().visibleSymbols(position);
 
@@ -170,11 +236,7 @@ std::vector<CompletionItem> completeAt(
 
     if (context->kind == CompletionContext::FunctionArgument) {
         expectedType = expectedArgumentType(
-            analysis,
-            analysis.tree(),
-            position,
-            context->argumentIndex
-        );
+            analysis, position, context->replacementStart);
     }
 
     for (const auto symbolId : visible) {
@@ -203,7 +265,7 @@ std::vector<CompletionItem> completeAt(
         items.push_back({
             symbol.name,
             completionKindName(symbol.kind),
-            "",
+            semantics::typeName(symbol.type.resolved),
             context->replacementStart
         });
     }
