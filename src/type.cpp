@@ -48,6 +48,28 @@ bool sameType(const TypePtr& a, const TypePtr& b, bool wildcard) {
     return true;
 }
 
+bool isAssignableType(const TypePtr& actual, const TypePtr& expected) {
+    if (!actual || !expected) return false;
+    
+    
+    if (actual->kind == TypeKind::Error || actual->kind == TypeKind::Unknown ||
+        expected->kind == TypeKind::Error || expected->kind == TypeKind::Unknown)
+        return true;
+    if (actual->kind != expected->kind) return false;
+
+    if (actual->kind == TypeKind::Array) {
+        if (!isAssignableType(actual->element, expected->element)) return false;
+       
+        
+        if (!expected->arraySize) return true;
+        return actual->arraySize && actual->arraySize == expected->arraySize;
+    }
+
+   
+    
+    return sameType(actual, expected, false);
+}
+
 std::string typeName(const TypePtr& type) {
     if (!type) return "<unknown>";
     switch (type->kind) {

@@ -33,6 +33,9 @@ TypePtr errorType();
 TypePtr unknownType();
 bool sameType(const TypePtr& left, const TypePtr& right,
               bool unsizedArrayIsWildcard = false);
+
+              
+bool isAssignableType(const TypePtr& actual, const TypePtr& expected);
 std::string typeName(const TypePtr& type);
 bool isScalar(const TypePtr& type);
 bool isError(const TypePtr& type);
