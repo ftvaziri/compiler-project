@@ -19,15 +19,63 @@ TypePtr primitiveFor(const std::string& name) {
     return errorType();
 }
 
-// Parentheses do not change a boolean constant's value.  Unwrap nested
-// GroupExpr nodes so control-flow analysis treats (true) like true.
+
+
 std::optional<bool> constantBoolean(const Node* node) {
     while (node && node->kind == "GroupExpr") node = child(*node, 0);
-    if (!node || node->kind != "Literal" || node->token.kind != TokenKind::Boolean)
+    if (!node || !node->inferredType || *node->inferredType != "boolean")
         return std::nullopt;
-    if (node->token.lexeme == "true") return true;
-    if (node->token.lexeme == "false") return false;
+
+    if (node->kind == "Literal" && node->token.kind == TokenKind::Boolean) {
+        if (node->token.lexeme == "true") return true;
+        if (node->token.lexeme == "false") return false;
+        return std::nullopt;
+    }
+
+    if (node->kind == "UnaryExpr" && node->token.lexeme == "!") {
+        const auto operand = constantBoolean(child(*node, 0));
+        return operand ? std::optional<bool>(!*operand) : std::nullopt;
+    }
+
+    if (node->kind == "BinaryExpr") {
+        const auto op = node->token.lexeme;
+        const auto left = constantBoolean(child(*node, 0));
+        if (op == "&&") {
+
+            if (left && !*left) return false;
+            const auto right = constantBoolean(child(*node, 1));
+            if (left && right) return *left && *right;
+            return std::nullopt;
+        }
+        if (op == "||") {
+
+            if (left && *left) return true;
+            const auto right = constantBoolean(child(*node, 1));
+            if (left && right) return *left || *right;
+            return std::nullopt;
+        }
+        if (op == "==" || op == "!=") {
+            const auto right = constantBoolean(child(*node, 1));
+            if (left && right)
+                return op == "==" ? (*left == *right) : (*left != *right);
+        }
+    }
     return std::nullopt;
+}
+
+std::optional<long long> checkedMultiply(long long left, long long right) {
+    if (left == 0 || right == 0) return 0;
+    if ((left == -1 && right == LLONG_MIN) ||
+        (right == -1 && left == LLONG_MIN)) return std::nullopt;
+
+    if (left > 0) {
+        if ((right > 0 && left > LLONG_MAX / right) ||
+            (right < 0 && right < LLONG_MIN / left)) return std::nullopt;
+    } else {
+        if ((right > 0 && left < LLONG_MIN / right) ||
+            (right < 0 && left < LLONG_MAX / right)) return std::nullopt;
+    }
+    return left * right;
 }
 }
 
@@ -61,7 +109,7 @@ void TypeChecker::report(const Node& node, Severity severity, const std::string&
 
 bool TypeChecker::require(const Node& node, const TypePtr& actual, const TypePtr& expected,
                           const std::string& context) {
-    if (isError(actual) || isError(expected) || sameType(actual, expected, true)) return true;
+    if (isError(actual) || isError(expected) || isAssignableType(actual, expected)) return true;
     report(node, Severity::Error, context + ": expected " + typeName(expected) +
                                   ", found " + typeName(actual));
     return false;
@@ -103,32 +151,13 @@ std::optional<long long> TypeChecker::constantInteger(const Node& node) const {
             if ((*right < 0 && *left > LLONG_MAX + *right) || (*right > 0 && *left < LLONG_MIN + *right)) return std::nullopt;
             return *left - *right;
         }
-        if (op == "*") {
-            if (*left == 0 || *right == 0) return 0;
-            if (*left == -1 && *right == LLONG_MIN) return std::nullopt;
-            if (*right == -1 && *left == LLONG_MIN) return std::nullopt;
-            long double product = static_cast<long double>(*left) * static_cast<long double>(*right);
-            if (product > LLONG_MAX || product < LLONG_MIN) return std::nullopt;
-            return *left * *right;
-        }
+        if (op == "*") return checkedMultiply(*left, *right);
         if (op == "/" && *right != 0 && !(*left == LLONG_MIN && *right == -1)) return *left / *right;
         if (op == "%" && *right != 0 && !(*left == LLONG_MIN && *right == -1)) return *left % *right;
         if (op == "^" && *right >= 0) {
-            // Exponentiation by squaring avoids an arbitrary exponent limit.
-            // Check every multiplication before performing it.
-            auto multiply = [](long long a, long long b) -> std::optional<long long> {
-                if (a == 0 || b == 0) return 0;
-                if (a == -1 && b == LLONG_MIN) return std::nullopt;
-                if (b == -1 && a == LLONG_MIN) return std::nullopt;
-                if (a > 0) {
-                    if ((b > 0 && a > LLONG_MAX / b) ||
-                        (b < 0 && b < LLONG_MIN / a)) return std::nullopt;
-                } else {
-                    if ((b > 0 && a < LLONG_MIN / b) ||
-                        (b < 0 && a < LLONG_MAX / b)) return std::nullopt;
-                }
-                return a * b;
-            };
+          
+            
+            auto multiply = checkedMultiply;
             long long result = 1;
             long long base = *left;
             unsigned long long exponent = static_cast<unsigned long long>(*right);
@@ -255,7 +284,7 @@ void TypeChecker::function(const Node& node) {
     auto declared = declaration_types_.find(&node);
     TypePtr functionType = declared == declaration_types_.end()
         ? fromTypeNode(child(node, 0)) : declared->second;
-    if (!child(node, 1)) return; // prototype
+    if (!child(node, 1)) return; 
     TypePtr previous = current_return_type_;
     current_return_type_ = functionType && functionType->kind == TypeKind::Function
         ? functionType->result : errorType();
@@ -286,9 +315,16 @@ bool TypeChecker::guaranteesReturn(const Node& node) const {
         const Node* condition = child(node, 0);
         const Node* thenBranch = child(node, 1);
         const Node* elseBranch = child(node, 2);
-        // A statically true condition makes the else branch unreachable.
-        if (constantBoolean(condition).value_or(false))
-            return thenBranch && guaranteesReturn(*thenBranch);
+        const auto conditionValue = constantBoolean(condition);
+
+       
+        
+        if (conditionValue.has_value()) {
+            if (*conditionValue)
+                return thenBranch && guaranteesReturn(*thenBranch);
+            return elseBranch && guaranteesReturn(*elseBranch);
+        }
+
         return thenBranch && elseBranch &&
                guaranteesReturn(*thenBranch) && guaranteesReturn(*elseBranch);
     }
@@ -296,8 +332,8 @@ bool TypeChecker::guaranteesReturn(const Node& node) const {
         const Node* condition = child(node, 1);
         const bool hasNoCondition = !condition || condition->kind == "Omitted";
         const bool conditionIsTrue = constantBoolean(condition).value_or(false);
-        // There is no break statement in BMinor, so an unconditional loop
-        // cannot fall through to the end of the function.
+    
+        
         return hasNoCondition || conditionIsTrue;
     }
     return false;
@@ -460,10 +496,7 @@ TypePtr TypeChecker::expression(const Node& node) {
         if (op == "==" || op == "!=") {
             if (isError(left) || isError(right)) return remember(node, errorType());
 
-            // Point diagnostics at each operand that is not scalar. If both are
-            // non-scalar, both source locations are useful; if both are scalar
-            // but have different types, the right operand is the one that
-            // conflicts with the left operand's type.
+            
             const bool leftScalar = isScalar(left);
             const bool rightScalar = isScalar(right);
             if (!leftScalar || !rightScalar) {
