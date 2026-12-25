@@ -19,8 +19,9 @@ TypePtr primitiveFor(const std::string& name) {
     return errorType();
 }
 
-
-
+// Evaluate only boolean expressions that the TypeChecker has already
+// confirmed to have boolean type. This keeps invalid conditions conservative
+// while recognizing literals, parentheses, !, &&, || and boolean equality.
 std::optional<bool> constantBoolean(const Node* node) {
     while (node && node->kind == "GroupExpr") node = child(*node, 0);
     if (!node || !node->inferredType || *node->inferredType != "boolean")
@@ -41,14 +42,14 @@ std::optional<bool> constantBoolean(const Node* node) {
         const auto op = node->token.lexeme;
         const auto left = constantBoolean(child(*node, 0));
         if (op == "&&") {
-
+            // Short-circuiting makes false && unknown statically false.
             if (left && !*left) return false;
             const auto right = constantBoolean(child(*node, 1));
             if (left && right) return *left && *right;
             return std::nullopt;
         }
         if (op == "||") {
-
+            // Likewise, true || unknown is statically true.
             if (left && *left) return true;
             const auto right = constantBoolean(child(*node, 1));
             if (left && right) return *left || *right;
@@ -155,8 +156,8 @@ std::optional<long long> TypeChecker::constantInteger(const Node& node) const {
         if (op == "/" && *right != 0 && !(*left == LLONG_MIN && *right == -1)) return *left / *right;
         if (op == "%" && *right != 0 && !(*left == LLONG_MIN && *right == -1)) return *left % *right;
         if (op == "^" && *right >= 0) {
-          
-            
+            // Exponentiation by squaring avoids an arbitrary exponent limit.
+            // Check every multiplication before performing it.
             auto multiply = checkedMultiply;
             long long result = 1;
             long long base = *left;
@@ -284,7 +285,7 @@ void TypeChecker::function(const Node& node) {
     auto declared = declaration_types_.find(&node);
     TypePtr functionType = declared == declaration_types_.end()
         ? fromTypeNode(child(node, 0)) : declared->second;
-    if (!child(node, 1)) return; 
+    if (!child(node, 1)) return; // prototype
     TypePtr previous = current_return_type_;
     current_return_type_ = functionType && functionType->kind == TypeKind::Function
         ? functionType->result : errorType();
@@ -317,8 +318,8 @@ bool TypeChecker::guaranteesReturn(const Node& node) const {
         const Node* elseBranch = child(node, 2);
         const auto conditionValue = constantBoolean(condition);
 
-       
-        
+        // A constant condition makes exactly one branch reachable. A false
+        // condition must therefore use the else branch, when one exists.
         if (conditionValue.has_value()) {
             if (*conditionValue)
                 return thenBranch && guaranteesReturn(*thenBranch);
@@ -332,8 +333,8 @@ bool TypeChecker::guaranteesReturn(const Node& node) const {
         const Node* condition = child(node, 1);
         const bool hasNoCondition = !condition || condition->kind == "Omitted";
         const bool conditionIsTrue = constantBoolean(condition).value_or(false);
-    
-        
+        // There is no break statement in BMinor, so an unconditional loop
+        // cannot fall through to the end of the function.
         return hasNoCondition || conditionIsTrue;
     }
     return false;
@@ -496,7 +497,10 @@ TypePtr TypeChecker::expression(const Node& node) {
         if (op == "==" || op == "!=") {
             if (isError(left) || isError(right)) return remember(node, errorType());
 
-            
+            // Point diagnostics at each operand that is not scalar. If both are
+            // non-scalar, both source locations are useful; if both are scalar
+            // but have different types, the right operand is the one that
+            // conflicts with the left operand's type.
             const bool leftScalar = isScalar(left);
             const bool rightScalar = isScalar(right);
             if (!leftScalar || !rightScalar) {
@@ -568,7 +572,17 @@ void TypeChecker::statement(const Node& node) {
             report(node, Severity::Error, "non-void function must return a value");
         } else {
             TypePtr actual = expression(*value);
-            require(*value, actual, current_return_type_, "return type mismatch");
+
+            // Parentheses are syntactic grouping, not the value whose type is
+            // incompatible with the function's return type. Point the
+            // diagnostic at the innermost expression so `(true)` highlights
+            // `true`, not the opening parenthesis.
+            const Node* diagnosticValue = value;
+            while (diagnosticValue && diagnosticValue->kind == "GroupExpr" &&
+                   child(*diagnosticValue, 0)) {
+                diagnosticValue = child(*diagnosticValue, 0);
+            }
+            require(*diagnosticValue, actual, current_return_type_, "return type mismatch");
         }
         return;
     }

@@ -420,17 +420,35 @@ main: function integer() = {
 }
 )";
     Fixture f(source);
-    bool exactOpeningParenRange = false;
+    bool pointsToBooleanLiteral = false;
     for (const auto& diagnostic : f.checker->diagnostics()) {
         if (diagnostic.message.find("return type mismatch") != std::string::npos) {
-            exactOpeningParenRange =
+            pointsToBooleanLiteral =
                 diagnostic.location.line == 3 &&
-                diagnostic.location.column == 12 &&
-                diagnostic.length && *diagnostic.length == 1;
+                diagnostic.location.column == 13 &&
+                diagnostic.length && *diagnostic.length == 4;
         }
     }
-    check(exactOpeningParenRange,
-          "parenthesized return mismatch points to the opening parenthesis with length one");
+    check(pointsToBooleanLiteral,
+          "parenthesized return mismatch highlights the incompatible literal, not the opening parenthesis");
+
+    const std::string nestedSource = R"(
+main: function integer() = {
+    return (((true)));
+}
+)";
+    Fixture nested(nestedSource);
+    bool pointsToNestedBooleanLiteral = false;
+    for (const auto& diagnostic : nested.checker->diagnostics()) {
+        if (diagnostic.message.find("return type mismatch") != std::string::npos) {
+            pointsToNestedBooleanLiteral =
+                diagnostic.location.line == 3 &&
+                diagnostic.location.column == 15 &&
+                diagnostic.length && *diagnostic.length == 4;
+        }
+    }
+    check(pointsToNestedBooleanLiteral,
+          "nested parenthesized return mismatch highlights the innermost incompatible literal");
 }
 
 void returnAndOperators() {
