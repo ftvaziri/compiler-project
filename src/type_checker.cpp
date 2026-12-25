@@ -1,4 +1,5 @@
 #include "type_checker.hpp"
+#include <functional>
 #include <algorithm>
 #include <climits>
 #include <limits>
@@ -101,12 +102,37 @@ std::optional<long long> TypeChecker::constantInteger(const Node& node) const {
         }
         if (op == "/" && *right != 0 && !(*left == LLONG_MIN && *right == -1)) return *left / *right;
         if (op == "%" && *right != 0 && !(*left == LLONG_MIN && *right == -1)) return *left % *right;
-        if (op == "^" && *right >= 0 && *right <= 63) {
+        if (op == "^" && *right >= 0) {
+            // Exponentiation by squaring avoids an arbitrary exponent limit.
+            // Check every multiplication before performing it.
+            auto multiply = [](long long a, long long b) -> std::optional<long long> {
+                if (a == 0 || b == 0) return 0;
+                if (a == -1 && b == LLONG_MIN) return std::nullopt;
+                if (b == -1 && a == LLONG_MIN) return std::nullopt;
+                if (a > 0) {
+                    if ((b > 0 && a > LLONG_MAX / b) ||
+                        (b < 0 && b < LLONG_MIN / a)) return std::nullopt;
+                } else {
+                    if ((b > 0 && a < LLONG_MIN / b) ||
+                        (b < 0 && a < LLONG_MAX / b)) return std::nullopt;
+                }
+                return a * b;
+            };
             long long result = 1;
-            for (long long i = 0; i < *right; ++i) {
-                long double product = static_cast<long double>(result) * static_cast<long double>(*left);
-                if (product > LLONG_MAX || product < LLONG_MIN) return std::nullopt;
-                result *= *left;
+            long long base = *left;
+            unsigned long long exponent = static_cast<unsigned long long>(*right);
+            while (exponent > 0) {
+                if (exponent & 1ULL) {
+                    auto next = multiply(result, base);
+                    if (!next) return std::nullopt;
+                    result = *next;
+                }
+                exponent >>= 1ULL;
+                if (exponent > 0) {
+                    auto square = multiply(base, base);
+                    if (!square) return std::nullopt;
+                    base = *square;
+                }
             }
             return result;
         }
@@ -224,8 +250,14 @@ void TypeChecker::function(const Node& node) {
         ? functionType->result : errorType();
     const Node& body = *child(node, 1);
     statement(body);
+    std::function<bool(const Node&)> containsErrorNode = [&](const Node& candidate) {
+        if (candidate.kind == "Error") return true;
+        for (const auto& nested : candidate.children)
+            if (nested && containsErrorNode(*nested)) return true;
+        return false;
+    };
     if (current_return_type_ && current_return_type_->kind != TypeKind::Void &&
-        !isError(current_return_type_) && !guaranteesReturn(body)) {
+        !isError(current_return_type_) && !containsErrorNode(body) && !guaranteesReturn(body)) {
         report(body, Severity::Error,
                "non-void function may reach the end without returning a value");
     }
@@ -240,8 +272,26 @@ bool TypeChecker::guaranteesReturn(const Node& node) const {
         return false;
     }
     if (node.kind == "IfStmt") {
-        return child(node, 1) && child(node, 2) &&
-               guaranteesReturn(*child(node, 1)) && guaranteesReturn(*child(node, 2));
+        const Node* condition = child(node, 0);
+        const Node* thenBranch = child(node, 1);
+        const Node* elseBranch = child(node, 2);
+        // A statically true condition makes the else branch unreachable.
+        if (condition && condition->kind == "Literal" &&
+            condition->token.kind == TokenKind::Boolean &&
+            condition->token.lexeme == "true")
+            return thenBranch && guaranteesReturn(*thenBranch);
+        return thenBranch && elseBranch &&
+               guaranteesReturn(*thenBranch) && guaranteesReturn(*elseBranch);
+    }
+    if (node.kind == "ForStmt") {
+        const Node* condition = child(node, 1);
+        const bool hasNoCondition = !condition || condition->kind == "Omitted";
+        const bool conditionIsTrue = condition && condition->kind == "Literal" &&
+            condition->token.kind == TokenKind::Boolean &&
+            condition->token.lexeme == "true";
+        // There is no break statement in BMinor, so an unconditional loop
+        // cannot fall through to the end of the function.
+        return hasNoCondition || conditionIsTrue;
     }
     return false;
 }
