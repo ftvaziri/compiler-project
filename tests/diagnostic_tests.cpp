@@ -95,6 +95,34 @@ int main() {
             integratedOutput.find("\"length\"") == std::string::npos)
             throw std::runtime_error("integrated JSON report omitted required fields");
 
+
+        // A malformed return expression is already a syntax error. It must not
+        // trigger a secondary "may reach the end" diagnostic.
+        const std::string malformedReturn = R"(
+main: function integer() = {
+    return 1 + ;
+}
+)";
+        Lexer malformedLexer(malformedReturn, "malformed-return.bminor");
+        auto malformedTokens = malformedLexer.scan();
+        Parser malformedParser(malformedTokens);
+        auto malformedTree = malformedParser.parse();
+        auto malformedRanges = semantics::rangesFromTokens(*malformedTree, malformedTokens);
+        semantics::Resolver malformedResolver(*malformedTree,
+            [&malformedRanges](const Node& node) -> std::optional<semantics::SourceRange> {
+                auto found = malformedRanges.find(&node);
+                return found == malformedRanges.end() ? std::nullopt
+                    : std::optional<semantics::SourceRange>(found->second);
+            });
+        semantics::TypeChecker malformedChecker(*malformedTree, malformedResolver);
+        malformedChecker.check();
+        bool sawMissingReturnCascade = false;
+        for (const auto& item : malformedChecker.diagnostics())
+            sawMissingReturnCascade = sawMissingReturnCascade ||
+                item.message.find("may reach the end without returning") != std::string::npos;
+        if (malformedParser.errors().empty() || sawMissingReturnCascade)
+            throw std::runtime_error("malformed return should report syntax error without missing-return cascade");
+
         std::cout << "diagnostic engine and integration checks passed\n";
         return 0;
     } catch (const std::exception& error) {
