@@ -52,7 +52,7 @@ sum: function integer (a: integer, b: integer) = {
 
 ## تست‌ها
 - `tests/hover_tests.cpp`: انتخاب اعلان درست برای نمادهای همنام.
-- `tests/argument_tests.cpp`: فیلتر آرگومان با فاصله، فراخوانی تودرتو و ناقص، و تابع ناتمام در انتهای فایل.
+- `tests/argument_tests.cpp`: فیلتر آرگومان با فاصله، فراخوانی تودرتو و ناقص، تابع ناتمام در انتهای فایل، و آرایه‌های با اندازهٔ مشخص و نامشخص.
 
 اجرا: `ctest --test-dir build --output-on-failure`
 

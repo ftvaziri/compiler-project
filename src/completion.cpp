@@ -130,7 +130,6 @@ bool expectsType(const std::vector<const Token*>& before) {
 std::vector<std::string> typeCandidates(const Analysis& analysis,
                                         std::size_t cursor) {
     std::string last;
-    int parentheses = 0;
 
     for (const auto& token : analysis.tokens()) {
         if (token.location.offset >= cursor) break;
@@ -294,13 +293,9 @@ std::vector<CompletionItem> completeAt(
         const auto& symbol =
             analysis.resolver().symbol(symbolId);
 
+        // Same rule as the type checker: actual first, expected second.
         if (expectedType &&
-            (!symbol.type.resolved ||
-            !semantics::sameType(
-                symbol.type.resolved,
-                expectedType,
-                true
-            ))) {
+            !semantics::isAssignableType(symbol.type.resolved, expectedType)) {
             continue;
         }
 

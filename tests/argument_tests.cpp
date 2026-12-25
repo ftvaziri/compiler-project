@@ -2,6 +2,8 @@
 
 #include <iostream>
 #include <string>
+#include <algorithm>
+#include <vector>
 
 int main() {
     const std::string head =
@@ -55,6 +57,42 @@ int main() {
     ok = check("print \"alp|\";\n}", "") && ok;
     ok = check("print \"alp|", "") && ok;
     ok = check("/* x */alp|\n}", "alpha") && ok;
+
+    // Array arguments: only an unsized parameter accepts any size.
+    const std::string arrays =
+        "anySize: function void(p: array [] integer) = {}\n"
+        "three: function void(p: array [3] integer) = {}\n"
+        "nested: function void(p: array [] array [2] integer) = {}\n"
+        "g: function void(open: array [] integer) = {\n"
+        "small: array [3] integer;\n"
+        "large: array [4] integer;\n"
+        "flags: array [3] boolean;\n"
+        "grid: array [5] array [2] integer;\n"
+        "wide: array [5] array [4] integer;\n";
+
+    const auto checkArrays = [&](const std::string& call,
+                                 std::vector<std::string> wanted) {
+        std::string source = arrays + call + "\n}";
+        const auto cursor = source.find('|');
+        source.erase(cursor, 1);
+
+        Analysis analysis(source, "a.bminor");
+        std::vector<std::string> labels;
+        for (const auto& item :
+             completeAt(analysis, Location{"a.bminor", cursor, 1, 1})) {
+            labels.push_back(item.label);
+        }
+
+        std::sort(labels.begin(), labels.end());
+        std::sort(wanted.begin(), wanted.end());
+        if (labels == wanted) return true;
+        std::cerr << "wrong suggestions for: " << call << '\n';
+        return false;
+    };
+
+    ok = checkArrays("anySize(|);", {"open", "small", "large"}) && ok;
+    ok = checkArrays("three(|);", {"small"}) && ok;
+    ok = checkArrays("nested(|);", {"grid"}) && ok;
 
     return ok ? 0 : 1;
 }
